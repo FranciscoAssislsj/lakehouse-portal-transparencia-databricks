@@ -1,0 +1,9 @@
+.databricks/
+__pycache__
+*.pyc
+.venv/
+.env
+*.secret
+docs/ui/
+.playwright-mcp/
+CLAUDE.md
