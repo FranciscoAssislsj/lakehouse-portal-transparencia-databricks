@@ -11,6 +11,7 @@
 # MAGIC | **Parâmetros** | `catalogo` · `ano` (a fatia) · `extrair` (`sim` ou `nao`, plano B) |
 # MAGIC | **Entra** | API do Portal da Transparência: `/api-de-dados/emendas?ano=AAAA&pagina=N` |
 # MAGIC | **Sai** | `landing/emendas/ano=AAAA/pagina=NNNN.json` e `<catalogo>.bronze.emendas_raw` |
+# MAGIC | **Memória** | `checkpoints/emendas/ano=AAAA`: um checkpoint por ano, uma tabela para todos |
 # MAGIC | **Chave** | lida do secret `<catalogo>.credenciais.chave_api`, nunca escrita no código |
 # MAGIC | **Regra** | um notebook só; o ano é widget. Outro ano = outro parâmetro, nunca um notebook copiado |
 
@@ -202,3 +203,76 @@ if EXTRAIR:
     na_landing = spark.read.option("multiLine", True).json(PASTA).count()
     print(f"API: {total} · landing: {na_landing}")
     assert na_landing == total, f"landing ({na_landing}) não bate com a API ({total})"
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## 5 · Da landing para a Bronze (Auto Loader)
+# MAGIC - **Uma tabela** para todos os anos (`emendas_raw`) e **um checkpoint por ano** (opção A): anos podem rodar em
+# MAGIC   paralelo e um ano pode ser reprocessado sozinho.
+# MAGIC - O Auto Loader lê só a pasta do ano (`landing/emendas/ano=AAAA/`) e anota no checkpoint cada arquivo já lido.
+# MAGIC   Na 2ª execução, sem arquivo novo, entram **0 linhas**.
+# MAGIC - `availableNow`: lê o que há de novo **e para** (não fica ligado esperando).
+# MAGIC - A pasta `extracao=AAAA-MM-DD` vira a coluna `extracao`. O `ano` já vem dentro do JSON, por isso não é lido do caminho.
+# MAGIC - Duas colunas de controle: `_ingested_at` (quando entrou; é a **versão** usada no MERGE da Silver) e
+# MAGIC   `_source_file` (de qual arquivo veio).
+
+# COMMAND ----------
+
+from pyspark.sql import functions as F
+
+TABELA   = f"{CATALOGO}.bronze.{TOPICO}_raw"         # emendas_dev.bronze.emendas_raw
+ORIGEM   = f"{LANDING}/{TOPICO}/ano={ANO}"           # só as pastas deste ano
+CKPT_ANO = f"{CKPT}/{TOPICO}/ano={ANO}"              # um checkpoint por ano
+
+# quantas linhas a tabela tinha antes (0 se ainda não existe)
+if spark.catalog.tableExists(TABELA):
+    linhas_antes = spark.table(TABELA).count()
+else:
+    linhas_antes = 0
+
+leitura = (
+    spark.readStream.format("cloudFiles")                                  # cloudFiles = Auto Loader
+    .option("cloudFiles.format", "json")                                   # os arquivos são JSON
+    .option("multiLine", "true")                                           # cada arquivo é uma lista inteira
+    .option("cloudFiles.inferColumnTypes", "true")                         # descobre os tipos (número, texto...)
+    .option("cloudFiles.schemaLocation", f"{CKPT_ANO}/_schema")            # onde guarda o schema descoberto
+    .option("cloudFiles.partitionColumns", "extracao")                     # extracao=... do caminho vira coluna
+    .load(ORIGEM)
+    .withColumn("_ingested_at", F.current_timestamp())                     # quando a linha entrou
+    .withColumn("_source_file", F.col("_metadata.file_path"))              # de qual arquivo veio
+)
+
+escrita = (
+    leitura.writeStream
+    .option("checkpointLocation", CKPT_ANO)                                # memória: arquivos já lidos
+    .trigger(availableNow=True)                                            # lê o que é novo e para
+    .toTable(TABELA)
+)
+escrita.awaitTermination()                                                 # espera terminar antes de seguir
+
+linhas_depois = spark.table(TABELA).count()
+print(f"{TABELA}: {linhas_antes} -> {linhas_depois} linhas · novas nesta execução: {linhas_depois - linhas_antes}")
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## 6 · Conferências
+# MAGIC **Bronze × landing:** para o ano rodado, a Bronze tem que ter exatamente as linhas de todos os arquivos da landing
+# MAGIC desse ano (todas as extrações). Se um arquivo entrou 2× ou não entrou, a conta não fecha e a task falha.
+
+# COMMAND ----------
+
+na_landing_ano = spark.read.option("multiLine", True).json(ORIGEM).count()
+na_bronze_ano  = spark.table(TABELA).where(F.col("ano") == ANO).count()
+
+print(f"ano {ANO} · landing (todas as extrações): {na_landing_ano} · bronze: {na_bronze_ano}")
+assert na_bronze_ano == na_landing_ano, f"bronze ({na_bronze_ano}) não bate com a landing ({na_landing_ano})"
+
+# COMMAND ----------
+
+# histórico da tabela: cada carga do Auto Loader aparece como uma versão (STREAMING UPDATE)
+display(
+    spark.sql(f"DESCRIBE HISTORY {TABELA}")
+    .select("version", "timestamp", "operation", "operationMetrics")
+)
