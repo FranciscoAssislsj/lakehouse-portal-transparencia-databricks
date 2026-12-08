@@ -50,3 +50,53 @@ for ddl in [
     spark.sql(ddl)
 
 display(spark.sql(f"SHOW SCHEMAS IN {CATALOGO}"))
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## 3 · Chamar a API
+# MAGIC - A chave vai no **header** `chave-api-dados`, lida do secret do Unity Catalog. Só o **nome** do secret vem de
+# MAGIC   parâmetro; o valor nunca aparece no código.
+# MAGIC - `chamar()` tenta de novo só quando vale a pena: **429** (passou do limite) e **5xx** (servidor instável),
+# MAGIC   esperando 1, 2, 4, 8 s (`2**i`). Outro 4xx (chave errada, URL errada) falha na hora: repetir não resolve.
+# MAGIC - O Portal permite ~90 chamadas/min durante o dia: uma pausa de 0,7 s entre chamadas nos mantém abaixo disso.
+
+# COMMAND ----------
+
+import time
+
+import requests
+
+dbutils.widgets.text("segredo_schema", "credenciais")
+dbutils.widgets.text("segredo_chave", "chave_api")
+
+API     = "https://api.portaldatransparencia.gov.br/api-de-dados"
+HEADERS = {
+    "chave-api-dados": dbutils.secrets.get(
+        catalog=CATALOGO,
+        schema=dbutils.widgets.get("segredo_schema"),
+        key=dbutils.widgets.get("segredo_chave"),
+    ),
+    "Accept": "application/json",
+}
+PAUSA = 0.7   # segundos entre chamadas (limite do Portal: ~90/min)
+
+
+def chamar(endpoint, params, tentativas=5):
+    """GET na API com retry só em 429/5xx. Devolve o JSON já convertido para Python."""
+    for i in range(tentativas):
+        time.sleep(PAUSA)
+        r = requests.get(f"{API}/{endpoint}", params=params, headers=HEADERS, timeout=30)
+        if r.status_code == 200:
+            return r.json()
+        if r.status_code == 429 or r.status_code >= 500:
+            time.sleep(2 ** i)
+            continue
+        r.raise_for_status()          # outros 4xx: erro de verdade, falha já
+    raise RuntimeError(f"{endpoint} {params}: desisti após {tentativas} tentativas (último status {r.status_code})")
+
+
+# teste: 1ª página de 2024
+teste = chamar("emendas", {"ano": 2024, "pagina": 1})
+print(len(teste), "registros na página 1")
+print(sorted(teste[0].keys()))
