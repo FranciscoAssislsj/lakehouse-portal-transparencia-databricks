@@ -10,7 +10,7 @@
 # MAGIC |---|---|
 # MAGIC | **Parâmetros** | `catalogo` · `ano` (a fatia) · `extrair` (`sim` ou `nao`, plano B) |
 # MAGIC | **Entra** | API do Portal da Transparência: `/api-de-dados/emendas?ano=AAAA&pagina=N` |
-# MAGIC | **Sai** | `landing/emendas/ano=AAAA/pagina=NNNN.json` e `<catalogo>.bronze.emendas_raw` |
+# MAGIC | **Sai** | `landing/emendas/ano=AAAA/extracao=AAAA-MM-DD/pagina_NNNN.json` e `<catalogo>.bronze.emendas_raw` |
 # MAGIC | **Memória** | `checkpoints/emendas/ano=AAAA`: um checkpoint por ano, uma tabela para todos |
 # MAGIC | **Chave** | lida do secret `<catalogo>.credenciais.chave_api`, nunca escrita no código |
 # MAGIC | **Regra** | um notebook só; o ano é widget. Outro ano = outro parâmetro, nunca um notebook copiado |
