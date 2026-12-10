@@ -264,6 +264,9 @@ def fazer_merge():
     return resultado.first().asDict()
 
 
+# versão da Silver antes do MERGE: a seção 9 usa para mostrar só o que mudou nesta execução
+versao_antes = spark.sql(f"DESCRIBE HISTORY {SILVER} LIMIT 1").first()["version"]
+
 primeiro = fazer_merge()
 print(f"1º MERGE: {primeiro}")
 
@@ -297,6 +300,38 @@ pago_foto     = novos.agg(F.sum("valor_pago")).first()[0]
 print(f"ano {ANO} · linhas: foto {linhas_foto} x silver {linhas_silver} · valor_pago: foto {pago_foto} x silver {pago_silver}")
 assert linhas_silver == linhas_foto, f"Silver ({linhas_silver}) não bate com a foto da Bronze ({linhas_foto})"
 assert pago_silver == pago_foto,     f"soma de valor_pago: Silver {pago_silver} x Bronze {pago_foto}"
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## 9 · O que mudou nesta execução
+# MAGIC O Change Data Feed guarda cada linha que o MERGE inseriu, atualizou ou apagou. Aqui aparecem só as mudanças feitas
+# MAGIC **depois** da versão que a Silver tinha antes do MERGE. Uma emenda atualizada ocupa duas linhas:
+# MAGIC - `update_preimage`: como ela **era**
+# MAGIC - `update_postimage`: como ela **ficou**
+# MAGIC
+# MAGIC Se nada mudou no Portal, as duas tabelas abaixo saem vazias. Na primeira carga só há inserções, então a segunda também
+# MAGIC sai vazia.
+
+# COMMAND ----------
+
+mudancas = (
+    spark.sql(f"SELECT * FROM table_changes('{SILVER}', {versao_antes})")
+    .where(F.col("_commit_version") > versao_antes)
+)
+
+# quantas linhas de cada tipo de mudança
+display(mudancas.groupBy("_change_type").count())
+
+# COMMAND ----------
+
+# detalhe do que foi atualizado ou apagado: primeiro o valor antigo, depois o novo
+display(
+    mudancas
+    .where(F.col("_change_type") != "insert")
+    .select("codigo_emenda", "localidade_gasto", "_change_type", "valor_empenhado", "valor_pago", "valor_resto_pago")
+    .orderBy("codigo_emenda", "localidade_gasto", F.col("_change_type").desc())
+)
 
 # COMMAND ----------
 
