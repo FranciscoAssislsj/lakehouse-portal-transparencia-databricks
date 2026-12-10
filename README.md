@@ -57,6 +57,10 @@ A diferença aparece entre as áreas. Em 2024, entre as que tiveram mais de R$ 1
 | Urbanismo | R$ 1,7 bi | 10,8% | 68,2% |
 | Desporto e lazer | R$ 1,3 bi | 2,7% | 63,5% |
 
+**"Encargos especiais" não é uma área de serviço:** nos três anos somados, 97,6% do valor são transferências especiais,
+repassadas direto a estados e municípios. Por isso o percentual pago é tão alto, mas ele não mostra em que o dinheiro foi
+usado.
+
 O tipo da emenda também pesa: em 2024, as transferências especiais foram 100% pagas no próprio ano, contra 49,2% das
 emendas de bancada.
 
