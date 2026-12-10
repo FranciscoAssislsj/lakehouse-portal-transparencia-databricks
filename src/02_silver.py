@@ -80,7 +80,7 @@ CREATE TABLE IF NOT EXISTS {SILVER} (
     valor_resto_cancelado  DECIMAL(18,2)          COMMENT 'R$ de restos a pagar cancelados.',
     valor_resto_pago       DECIMAL(18,2)          COMMENT 'R$ de restos a pagar pagos.',
     alerta_execucao        BOOLEAN                COMMENT 'Regra 3: true quando NÃO vale pago <= liquidado <= empenhado.',
-    extracao               DATE                   COMMENT 'Dia da foto (extração) de onde veio a linha.',
+    extracao               DATE                   COMMENT 'Dia da foto (extração) em que a linha entrou ou mudou pela última vez.',
     _ingested_at           TIMESTAMP              COMMENT 'Quando a linha entrou na Bronze (UTC). Versão usada no MERGE.',
     CONSTRAINT emendas_pk PRIMARY KEY (codigo_emenda, localidade_gasto)
 )
@@ -214,9 +214,13 @@ novos.createOrReplaceTempView("novos")
 # MAGIC Se passar de 5%, falha **antes** de apagar.
 # MAGIC
 # MAGIC O MERGE compara pela chave:
-# MAGIC - **chave nos dois e foto mais nova** → `UPDATE` (versão nova)
+# MAGIC - **chave nos dois, foto mais nova e algum campo diferente** → `UPDATE` (versão nova)
 # MAGIC - **chave só na foto** → `INSERT`
 # MAGIC - **chave só na Silver, do mesmo ano** → `DELETE` (sumiu da foto). O `t.ano = ANO` protege os outros anos.
+# MAGIC
+# MAGIC **Por que comparar os campos?** A API não informa quando a emenda mudou, e `_ingested_at` é sempre mais nova numa
+# MAGIC foto nova. Só com ela, o MERGE regravaria o ano inteiro sem nada ter mudado (foi o que houve em 09/12: 13.300 linhas).
+# MAGIC Consequência: `extracao` na Silver é a foto da **última mudança** da linha, não a última foto conferida.
 
 # COMMAND ----------
 
@@ -233,6 +237,19 @@ assert pct_sumico <= LIMITE_SUMICO, f"regra 4: o MERGE apagaria {pct_sumico:.2f}
 
 # COMMAND ----------
 
+# Monta a condição "algum campo mudou", comparando coluna por coluna
+COLUNAS_CONTROLE = ["extracao", "_ingested_at"]      # mudam em toda foto: não contam como mudança da emenda
+
+comparacoes = []
+for coluna in COLUNAS:
+    if coluna not in CHAVE and coluna not in COLUNAS_CONTROLE:
+        comparacoes.append(f"s.{coluna} IS DISTINCT FROM t.{coluna}")     # como <>, mas funciona com nulo
+
+ALGUM_CAMPO_MUDOU = " OR ".join(comparacoes)
+print(ALGUM_CAMPO_MUDOU)
+
+# COMMAND ----------
+
 def fazer_merge():
     """Roda o MERGE e devolve as contagens (afetadas, atualizadas, apagadas, inseridas)."""
     resultado = spark.sql(f"""
@@ -240,7 +257,7 @@ def fazer_merge():
         USING novos AS s
           ON  t.codigo_emenda    = s.codigo_emenda
           AND t.localidade_gasto = s.localidade_gasto
-        WHEN MATCHED AND s._ingested_at > t._ingested_at THEN UPDATE SET *
+        WHEN MATCHED AND s._ingested_at > t._ingested_at AND ({ALGUM_CAMPO_MUDOU}) THEN UPDATE SET *
         WHEN NOT MATCHED THEN INSERT *
         WHEN NOT MATCHED BY SOURCE AND t.ano = {ANO} THEN DELETE
     """)

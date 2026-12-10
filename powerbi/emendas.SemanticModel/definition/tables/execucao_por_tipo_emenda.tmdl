@@ -1,0 +1,140 @@
+table execucao_por_tipo_emenda
+	lineageTag: 40cc3218-9f92-4281-9458-c6137cfa95d0
+
+	column ano
+		dataType: int64
+		isHidden
+		formatString: 0
+		sourceProviderType: int
+		lineageTag: f6f79b6b-5782-4024-99e4-7e70457eee92
+		summarizeBy: none
+		sourceColumn: ano
+
+		annotation SummarizationSetBy = Automatic
+
+	column tipo_emenda
+		dataType: string
+		sourceProviderType: nvarchar(65535)
+		lineageTag: eb562247-c567-40ad-a793-d4a025f36e68
+		summarizeBy: none
+		sourceColumn: tipo_emenda
+
+		annotation SummarizationSetBy = Automatic
+
+	column registros
+		dataType: int64
+		formatString: 0
+		sourceProviderType: bigint
+		lineageTag: e6154793-f22f-4ff8-a82a-27b29c66e1e3
+		summarizeBy: sum
+		sourceColumn: registros
+
+		annotation SummarizationSetBy = Automatic
+
+	column valor_empenhado
+		dataType: double
+		sourceProviderType: decimal(28, 2)
+		lineageTag: 608841c8-b72b-4b02-83c2-33f12d3fd148
+		summarizeBy: sum
+		sourceColumn: valor_empenhado
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column valor_pago_no_ano
+		dataType: double
+		sourceProviderType: decimal(28, 2)
+		lineageTag: 1363035c-e936-4f84-afbd-638a0aef13fb
+		summarizeBy: sum
+		sourceColumn: valor_pago_no_ano
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column valor_resto_pago
+		dataType: double
+		sourceProviderType: decimal(28, 2)
+		lineageTag: 0634b497-1730-4347-8162-4fafcb383f71
+		summarizeBy: sum
+		sourceColumn: valor_resto_pago
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column valor_pago_total
+		dataType: double
+		sourceProviderType: decimal(29, 2)
+		lineageTag: 4e9c689b-b574-4251-a5f4-88124fdea06c
+		summarizeBy: sum
+		sourceColumn: valor_pago_total
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column pct_pago_no_ano
+		dataType: double
+		isHidden
+		sourceProviderType: decimal(34, 1)
+		lineageTag: 5bd76c33-4fb1-4d04-b00c-68ae40722725
+		summarizeBy: none
+		sourceColumn: pct_pago_no_ano
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column pct_pago_total
+		dataType: double
+		isHidden
+		sourceProviderType: decimal(34, 1)
+		lineageTag: 8e3e1775-3248-4c1b-9fb7-33a1093d32a3
+		summarizeBy: none
+		sourceColumn: pct_pago_total
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column pct_do_empenhado_no_ano
+		dataType: double
+		isHidden
+		sourceProviderType: decimal(34, 1)
+		lineageTag: c5d18787-edcb-4206-86c6-9560d1bcdafc
+		summarizeBy: none
+		sourceColumn: pct_do_empenhado_no_ano
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column registros_com_alerta
+		dataType: int64
+		formatString: 0
+		sourceProviderType: bigint
+		lineageTag: 3035988e-534d-4ec9-8c1b-2c7680abcb90
+		summarizeBy: sum
+		sourceColumn: registros_com_alerta
+
+		annotation SummarizationSetBy = Automatic
+
+	partition execucao_por_tipo_emenda = m
+		mode: import
+		source =
+				let
+				    Source = DatabricksMultiCloud.Catalogs(servidor, caminho_http, [Catalog = "", Database = ""]),
+				    banco = Source{[Name=catalogo,Kind="Database"]}[Data],
+				    gold_Schema = banco{[Name="gold",Kind="Schema"]}[Data],
+				    execucao_por_tipo_emenda_Table = gold_Schema{[Name="execucao_por_tipo_emenda",Kind="Table"]}[Data],
+				    Curto1 = Table.ReplaceValue(execucao_por_tipo_emenda_Table, "Emenda Individual - Transferências com Finalidade Definida", "Individual (definida)", Replacer.ReplaceText, {"tipo_emenda"}),
+				    Curto2 = Table.ReplaceValue(Curto1, "Emenda Individual - Transferências Especiais", "Individual (especial)", Replacer.ReplaceText, {"tipo_emenda"}),
+				    Curto3 = Table.ReplaceValue(Curto2, "Emenda de Comissão", "Comissão", Replacer.ReplaceText, {"tipo_emenda"}),
+				    NomesCurtos = Table.ReplaceValue(Curto3, "Emenda de Bancada", "Bancada", Replacer.ReplaceText, {"tipo_emenda"})
+				in
+				    NomesCurtos
+
+	annotation PBI_ResultType = Table
+

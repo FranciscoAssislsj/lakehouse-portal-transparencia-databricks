@@ -1,0 +1,187 @@
+/// Só medidas, sem dados. Todo cálculo do relatório fica aqui.
+table _Medidas
+	lineageTag: e4894e46-66ef-551a-8519-817628fd0419
+
+	/// R$ reservado para as emendas.
+	measure Empenhado = SUM(execucao_por_funcao[valor_empenhado])
+		displayFolder: 1. Valores
+		lineageTag: 60bc1e6c-bd1c-5ab2-88f5-10b446bea8cd
+
+		formatStringDefinition =
+				VAR valor = ABS(SELECTEDMEASURE())
+				RETURN
+				    SWITCH(
+				        TRUE(),
+				        valor >= 1000000000, """R$ ""#,0,,,.0"" bi""",
+				        valor >= 1000000, """R$ ""#,0,,.0"" mi""",
+				        valor >= 1000, """R$ ""#,0,.0"" mil""",
+				        """R$ ""#,0"
+				    )
+
+	/// R$ pago no próprio ano da emenda.
+	measure 'Pago no ano' = SUM(execucao_por_funcao[valor_pago_no_ano])
+		displayFolder: 1. Valores
+		lineageTag: 3c9b38f7-cf2c-5ddc-b63f-e334daca295b
+
+		formatStringDefinition =
+				VAR valor = ABS(SELECTEDMEASURE())
+				RETURN
+				    SWITCH(
+				        TRUE(),
+				        valor >= 1000000000, """R$ ""#,0,,,.0"" bi""",
+				        valor >= 1000000, """R$ ""#,0,,.0"" mi""",
+				        valor >= 1000, """R$ ""#,0,.0"" mil""",
+				        """R$ ""#,0"
+				    )
+
+	/// R$ pago nos anos seguintes, como restos a pagar.
+	measure 'Pago depois' = SUM(execucao_por_funcao[valor_resto_pago])
+		displayFolder: 1. Valores
+		lineageTag: 822aa6ed-2bed-5425-be02-e2b66dafb129
+
+		formatStringDefinition =
+				VAR valor = ABS(SELECTEDMEASURE())
+				RETURN
+				    SWITCH(
+				        TRUE(),
+				        valor >= 1000000000, """R$ ""#,0,,,.0"" bi""",
+				        valor >= 1000000, """R$ ""#,0,,.0"" mi""",
+				        valor >= 1000, """R$ ""#,0,.0"" mil""",
+				        """R$ ""#,0"
+				    )
+
+	/// Pago no ano + pago depois.
+	measure 'Pago total' = SUM(execucao_por_funcao[valor_pago_total])
+		displayFolder: 1. Valores
+		lineageTag: 86964329-7cbc-5155-b82a-f96ea8c5458d
+
+		formatStringDefinition =
+				VAR valor = ABS(SELECTEDMEASURE())
+				RETURN
+				    SWITCH(
+				        TRUE(),
+				        valor >= 1000000000, """R$ ""#,0,,,.0"" bi""",
+				        valor >= 1000000, """R$ ""#,0,,.0"" mi""",
+				        valor >= 1000, """R$ ""#,0,.0"" mil""",
+				        """R$ ""#,0"
+				    )
+
+	/// R$ empenhado que ainda não foi pago ou que foi cancelado.
+	measure 'Não pago ou cancelado' = [Empenhado] - [Pago total]
+		displayFolder: 1. Valores
+		lineageTag: 392d60b7-5e9a-5f1e-bd25-22e039906555
+
+		formatStringDefinition =
+				VAR valor = ABS(SELECTEDMEASURE())
+				RETURN
+				    SWITCH(
+				        TRUE(),
+				        valor >= 1000000000, """R$ ""#,0,,,.0"" bi""",
+				        valor >= 1000000, """R$ ""#,0,,.0"" mi""",
+				        valor >= 1000, """R$ ""#,0,.0"" mil""",
+				        """R$ ""#,0"
+				    )
+
+	/// Linhas da Silver (emenda x local de gasto).
+	measure 'Total de registros' = SUM(execucao_por_funcao[registros])
+		formatString: #,0
+		displayFolder: 1. Valores
+		lineageTag: c8b8fc84-8480-5e27-ae80-02f6478ef208
+
+	/// Calculado sobre os totais, nunca pela média dos percentuais.
+	measure '% pago no ano' = DIVIDE([Pago no ano], [Empenhado])
+		formatString: 0.0%
+		displayFolder: 2. Percentuais
+		lineageTag: 506c838c-2465-509b-b936-536b508e09c1
+
+	/// Parte do empenhado paga nos anos seguintes.
+	measure '% pago depois' = DIVIDE([Pago depois], [Empenhado])
+		formatString: 0.0%
+		displayFolder: 2. Percentuais
+		lineageTag: c5a4e8f5-b521-59fe-9c94-fffda7314083
+
+	/// Resposta principal do projeto: quanto do empenhado já foi pago.
+	measure '% pago no total' = DIVIDE([Pago total], [Empenhado])
+		formatString: 0.0%
+		displayFolder: 2. Percentuais
+		lineageTag: c2bd092d-efd2-5426-b85d-c34fcedfb4cf
+
+	/// R$ reservado, pela tabela de tipos de emenda.
+	measure 'Empenhado (tipo)' = SUM(execucao_por_tipo_emenda[valor_empenhado])
+		displayFolder: 3. Por tipo de emenda
+		lineageTag: 22d0bdfa-2ef6-566f-9ae6-16e7807121ac
+
+		formatStringDefinition =
+				VAR valor = ABS(SELECTEDMEASURE())
+				RETURN
+				    SWITCH(
+				        TRUE(),
+				        valor >= 1000000000, """R$ ""#,0,,,.0"" bi""",
+				        valor >= 1000000, """R$ ""#,0,,.0"" mi""",
+				        valor >= 1000, """R$ ""#,0,.0"" mil""",
+				        """R$ ""#,0"
+				    )
+
+	/// R$ pago até agora, pela tabela de tipos de emenda.
+	measure 'Pago total (tipo)' = SUM(execucao_por_tipo_emenda[valor_pago_total])
+		displayFolder: 3. Por tipo de emenda
+		lineageTag: a407c8aa-431b-55cc-9b47-90eb6fa62632
+
+		formatStringDefinition =
+				VAR valor = ABS(SELECTEDMEASURE())
+				RETURN
+				    SWITCH(
+				        TRUE(),
+				        valor >= 1000000000, """R$ ""#,0,,,.0"" bi""",
+				        valor >= 1000000, """R$ ""#,0,,.0"" mi""",
+				        valor >= 1000, """R$ ""#,0,.0"" mil""",
+				        """R$ ""#,0"
+				    )
+
+	/// Pago no próprio ano, por tipo de emenda.
+	measure '% pago no ano (tipo)' = DIVIDE(SUM(execucao_por_tipo_emenda[valor_pago_no_ano]), [Empenhado (tipo)])
+		formatString: 0.0%
+		displayFolder: 3. Por tipo de emenda
+		lineageTag: b41cf3bc-27af-5001-a109-c4ecc93c475c
+
+	/// Pago até agora, por tipo de emenda.
+	measure '% pago no total (tipo)' = DIVIDE([Pago total (tipo)], [Empenhado (tipo)])
+		formatString: 0.0%
+		displayFolder: 3. Por tipo de emenda
+		lineageTag: d0513759-d801-54f9-b8e3-4094b7d587fb
+
+	/// Entre as 10 áreas com mais dinheiro empenhado, a de maior % pago.
+	measure 'Área mais paga' =
+			VAR Areas = TOPN(10, VALUES(execucao_por_funcao[funcao]), [Empenhado])
+			VAR Escolhida = TOPN(1, Areas, [% pago no total], DESC, [Empenhado], DESC)
+			RETURN
+			    CONCATENATEX(Escolhida, execucao_por_funcao[funcao] & " · " & FORMAT([% pago no total], "0.0%", "pt-BR"), ", ")
+		displayFolder: 4. Destaques
+		lineageTag: 7da00e66-a0a2-533b-b616-3c4530c560f1
+
+	/// Entre as 10 áreas com mais dinheiro empenhado, a de menor % pago.
+	measure 'Área menos paga' =
+			VAR Areas = TOPN(10, VALUES(execucao_por_funcao[funcao]), [Empenhado])
+			VAR Escolhida = TOPN(1, Areas, [% pago no total], ASC, [Empenhado], DESC)
+			RETURN
+			    CONCATENATEX(Escolhida, execucao_por_funcao[funcao] & " · " & FORMAT([% pago no total], "0.0%", "pt-BR"), ", ")
+		displayFolder: 4. Destaques
+		lineageTag: 27791a48-7c87-569d-b302-5c8b4493dabc
+
+	column vazio
+		dataType: string
+		isHidden
+		lineageTag: f6169a11-46bb-515e-8d9e-7baf1da48236
+		summarizeBy: none
+		sourceColumn: vazio
+
+		annotation SummarizationSetBy = User
+
+	partition _Medidas = m
+		mode: import
+		source =
+				let
+				    SemDados = #table(type table [vazio = text], {})
+				in
+				    SemDados
+

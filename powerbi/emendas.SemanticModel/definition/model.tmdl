@@ -1,0 +1,22 @@
+model Model
+	culture: en-US
+	defaultPowerBIDataSourceVersion: powerBI_V3
+	sourceQueryCulture: pt-BR
+	valueFilterBehavior: independent
+	dataAccessOptions
+		legacyRedirects
+		returnErrorValuesAsNull
+
+annotation __PBI_TimeIntelligenceEnabled = 1
+
+annotation PBI_QueryOrder = ["servidor","caminho_http","catalogo","execucao_por_funcao","execucao_por_tipo_emenda","anos","_Medidas"]
+
+annotation PBI_ProTooling = ["DevMode"]
+
+ref table execucao_por_funcao
+ref table execucao_por_tipo_emenda
+ref table anos
+ref table _Medidas
+
+ref cultureInfo en-US
+

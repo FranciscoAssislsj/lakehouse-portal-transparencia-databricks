@@ -1,0 +1,22 @@
+/// Um ano por linha. Liga as duas tabelas da Gold, para um filtro só valer nas duas.
+table anos
+	lineageTag: 48dc60b0-e6ce-5cc1-8dc6-48165bd6a107
+
+	column ano
+		dataType: int64
+		isKey
+		formatString: 0
+		lineageTag: 1a379fd0-95d0-57f4-95ff-93c16f93a759
+		summarizeBy: none
+		sourceColumn: ano
+
+		annotation SummarizationSetBy = User
+
+	partition anos = m
+		mode: import
+		source =
+				let
+				    Anos = Table.Distinct(Table.SelectColumns(execucao_por_funcao, {"ano"}))
+				in
+				    Anos
+

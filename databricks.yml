@@ -1,0 +1,45 @@
+# Bundle do projeto: descreve o job e os ambientes (dev e prod) em código.
+# Uso: databricks bundle validate|deploy|run -t dev --profile <seu_perfil>
+bundle:
+  name: lakehouse_emendas
+
+include:
+  - resources/*.yml
+
+# Só os notebooks vão para o workspace (README, docs etc. ficam no GitHub)
+sync:
+  paths:
+    - src
+
+variables:
+  catalogo:
+    description: Catálogo do Unity Catalog onde ficam bronze, silver e gold. Cada target define o seu.
+  extrair:
+    description: "auto = extrai só se o Portal publicou dado novo; sim = sempre; nao = só recarrega a landing"
+    default: auto
+  segredo_schema:
+    description: Schema onde fica o secret da chave da API (só o nome, nunca o valor)
+    default: credenciais
+  segredo_chave:
+    description: Nome do secret da chave da API (só o nome, nunca o valor)
+    default: chave_api
+  agendamento:
+    description: "PAUSED = só roda quando alguém manda; UNPAUSED = roda sozinho todo dia"
+    default: PAUSED
+
+targets:
+  # Desenvolvimento: o job ganha o prefixo [dev <usuario>] e o agendamento fica pausado
+  dev:
+    mode: development
+    default: true
+    variables:
+      catalogo: emendas_dev
+
+  # Produção: catálogo próprio e agendamento ligado
+  prod:
+    mode: production
+    workspace:
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
+    variables:
+      catalogo: emendas
+      agendamento: UNPAUSED

@@ -1,0 +1,8 @@
+relationship 9e8b2074-debc-509c-8c1b-891f3e35df4e
+	fromColumn: execucao_por_funcao.ano
+	toColumn: anos.ano
+
+relationship 4338ed4c-972d-5581-82fc-ad20cef70482
+	fromColumn: execucao_por_tipo_emenda.ano
+	toColumn: anos.ano
+

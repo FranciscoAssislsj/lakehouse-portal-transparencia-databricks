@@ -1,0 +1,136 @@
+table execucao_por_funcao
+	lineageTag: 3a4a07c0-a6a7-42c1-a4d0-09f57df005f3
+
+	column ano
+		dataType: int64
+		isHidden
+		formatString: 0
+		sourceProviderType: int
+		lineageTag: edaaba15-97eb-4efb-9baa-2f241beaac4a
+		summarizeBy: none
+		sourceColumn: ano
+
+		annotation SummarizationSetBy = Automatic
+
+	column funcao
+		dataType: string
+		sourceProviderType: nvarchar(65535)
+		lineageTag: 72e4a1ae-51d8-439c-b825-28f2b1d08b60
+		summarizeBy: none
+		sourceColumn: funcao
+
+		annotation SummarizationSetBy = Automatic
+
+	column registros
+		dataType: int64
+		formatString: 0
+		sourceProviderType: bigint
+		lineageTag: af4c0987-7cdb-445f-9ead-1912350a93d3
+		summarizeBy: sum
+		sourceColumn: registros
+
+		annotation SummarizationSetBy = Automatic
+
+	column valor_empenhado
+		dataType: double
+		sourceProviderType: decimal(28, 2)
+		lineageTag: d446112c-42ee-4867-bd94-5700f82f27a7
+		summarizeBy: sum
+		sourceColumn: valor_empenhado
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column valor_pago_no_ano
+		dataType: double
+		sourceProviderType: decimal(28, 2)
+		lineageTag: 75fe2a2d-acac-4244-800c-e7d002e3550b
+		summarizeBy: sum
+		sourceColumn: valor_pago_no_ano
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column valor_resto_pago
+		dataType: double
+		sourceProviderType: decimal(28, 2)
+		lineageTag: d1d0681b-79f5-424f-88d8-ea6db5d2172b
+		summarizeBy: sum
+		sourceColumn: valor_resto_pago
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column valor_pago_total
+		dataType: double
+		sourceProviderType: decimal(29, 2)
+		lineageTag: 0010a80e-5ea0-45ab-8c5c-99adb1432d69
+		summarizeBy: sum
+		sourceColumn: valor_pago_total
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column pct_pago_no_ano
+		dataType: double
+		isHidden
+		sourceProviderType: decimal(34, 1)
+		lineageTag: 41a233e1-1865-4e54-ac29-95e0ec409524
+		summarizeBy: none
+		sourceColumn: pct_pago_no_ano
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column pct_pago_total
+		dataType: double
+		isHidden
+		sourceProviderType: decimal(34, 1)
+		lineageTag: ccd4b8c2-ea68-4fa1-afc1-d8e149a89a29
+		summarizeBy: none
+		sourceColumn: pct_pago_total
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column pct_do_empenhado_no_ano
+		dataType: double
+		isHidden
+		sourceProviderType: decimal(34, 1)
+		lineageTag: 9e55915d-24f8-4192-8943-1c8aca02e1b8
+		summarizeBy: none
+		sourceColumn: pct_do_empenhado_no_ano
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column registros_com_alerta
+		dataType: int64
+		formatString: 0
+		sourceProviderType: bigint
+		lineageTag: 73cf241c-d462-405d-9a79-f8c5175b0e41
+		summarizeBy: sum
+		sourceColumn: registros_com_alerta
+
+		annotation SummarizationSetBy = Automatic
+
+	partition execucao_por_funcao = m
+		mode: import
+		source =
+				let
+				    Source = DatabricksMultiCloud.Catalogs(servidor, caminho_http, [Catalog = "", Database = ""]),
+				    banco = Source{[Name=catalogo,Kind="Database"]}[Data],
+				    gold_Schema = banco{[Name="gold",Kind="Schema"]}[Data],
+				    execucao_por_funcao_Table = gold_Schema{[Name="execucao_por_funcao",Kind="Table"]}[Data]
+				in
+				    execucao_por_funcao_Table
+
+	annotation PBI_ResultType = Table
+
