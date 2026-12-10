@@ -221,6 +221,13 @@ flowchart LR
 - `max_concurrent_runs: 1`: uma segunda execução espera a primeira terminar.
 - **Agendamento:** todo dia às 9h (Brasília), pausado em `dev` e ligado em `prod`.
 
+Execução de 10/12/2026, com as 7 tasks verdes:
+
+![Grafo do job com as 7 tasks concluídas: três da Bronze, três da Silver e a gold](docs/job/execucao_verde.png)
+
+Os 7 minutos da `bronze_2024` incluem cerca de 5 de espera: outra execução ainda estava rodando, e `max_concurrent_runs: 1`
+segura a seguinte.
+
 ### 5.6 Relatório: Gold → Power BI ([powerbi/](powerbi/))
 
 O relatório lê só as duas tabelas Gold e tem duas páginas: a visão geral (imagem em [Resultados](#resultados)) e o detalhe
@@ -592,7 +599,7 @@ DROP CATALOG emendas_dev CASCADE;
 │   ├── emendas.pbip                  # abre o relatório no Power BI Desktop
 │   ├── emendas.SemanticModel/        # tabelas, ligações e medidas, em texto
 │   └── emendas.Report/               # páginas, visuais e tema
-├── docs/powerbi/                     # imagens do relatório usadas neste README
+├── docs/                             # imagens do job e do relatório usadas neste README
 ├── .gitignore
 └── README.md
 ```
