@@ -1,0 +1,14 @@
+{
+  "name": "tema_emendas",
+  "visualStyles": {
+    "tableEx": {
+      "*": {
+        "actionButtonSection": [
+          {
+            "show": false
+          }
+        ]
+      }
+    }
+  }
+}

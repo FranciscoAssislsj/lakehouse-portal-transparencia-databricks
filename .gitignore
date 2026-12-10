@@ -7,3 +7,6 @@ __pycache__
 docs/ui/
 .playwright-mcp/
 CLAUDE.md
+
+# Power BI: cache dos dados e preferências de cada computador
+powerbi/**/.pbi/

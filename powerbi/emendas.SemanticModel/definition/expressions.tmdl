@@ -1,0 +1,18 @@
+/// Server hostname do SQL Warehouse (SQL Warehouses > Connection details).
+expression servidor = "SEU-WORKSPACE.cloud.databricks.com" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]
+	lineageTag: 6773384c-6195-5372-9adb-e96f6c80274b
+
+	annotation PBI_ResultType = Text
+
+/// HTTP path do SQL Warehouse (SQL Warehouses > Connection details).
+expression caminho_http = "/sql/1.0/warehouses/SEU-WAREHOUSE" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]
+	lineageTag: 885ddba5-1fe3-55c7-a96f-92237421882b
+
+	annotation PBI_ResultType = Text
+
+/// Catálogo onde está a Gold.
+expression catalogo = "emendas_dev" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]
+	lineageTag: 3f70dc0a-16df-53ec-8067-a37b80f5336c
+
+	annotation PBI_ResultType = Text
+

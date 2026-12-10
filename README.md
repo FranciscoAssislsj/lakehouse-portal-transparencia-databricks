@@ -2,7 +2,7 @@
 
 **Pipeline de dados de ponta a ponta no Databricks que extrai as emendas parlamentares da API autenticada do Portal da
 Transparência (CGU), em arquitetura medalhão sobre Delta Lake e Unity Catalog, com qualidade de dados bloqueante e
-a chave de API guardada em secret, nunca no código.**
+a chave de API guardada em secret, nunca no código. O resultado é apresentado em um relatório no Power BI.**
 
 ![Databricks](https://img.shields.io/badge/Databricks-FF3621?logo=databricks&logoColor=white)
 ![Apache Spark](https://img.shields.io/badge/PySpark-E25A1C?logo=apachespark&logoColor=white)
@@ -10,6 +10,7 @@ a chave de API guardada em secret, nunca no código.**
 ![Unity Catalog](https://img.shields.io/badge/Unity_Catalog-1B3139?logo=databricks&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3776AB?logo=python&logoColor=white)
 ![Asset Bundles](https://img.shields.io/badge/Asset_Bundles-FF3621?logo=databricks&logoColor=white)
+![Power BI](https://img.shields.io/badge/Power_BI-F2C811)
 
 ---
 
@@ -58,6 +59,10 @@ A diferença aparece entre as áreas. Em 2024, entre as que tiveram mais de R$ 1
 
 O tipo da emenda também pesa: em 2024, as transferências especiais foram 100% pagas no próprio ano, contra 49,2% das
 emendas de bancada.
+
+**O relatório no Power BI**, com os três anos somados ([como abrir](#passo-8--abrir-o-relatório-no-power-bi-opcional)):
+
+![Visão geral do relatório: 80,8% dos R$ 134,1 bilhões reservados já foram pagos, com o percentual por área e por ano](docs/powerbi/visao_geral.png)
 
 **O pipeline em números:** 3 anos, 19.328 linhas na Silver, 7 tasks no job, e os totais de registros, empenhado e pago
 iguais na Silver e nas duas tabelas Gold.
@@ -115,6 +120,8 @@ flowchart LR
         G2[(execucao_por_tipo_emenda)]
     end
 
+    PBI[Power BI<br/>relatório de 2 páginas]
+
     ARQ -.->|publicou dado novo?| API
     SEC -.->|dbutils.secrets.get| API
     API -->|requests + retry<br/>conferência antes de gravar| L
@@ -122,6 +129,8 @@ flowchart LR
     B -->|regras de DQ + MERGE<br/>só do que mudou| S
     S -->|Spark SQL<br/>CREATE OR REPLACE| G1
     S --> G2
+    G1 --> PBI
+    G2 --> PBI
 ```
 
 Tudo fica num catálogo do **Unity Catalog** definido por ambiente (`emendas_dev` no desenvolvimento), com os schemas
@@ -146,6 +155,7 @@ Tudo fica num catálogo do **Unity Catalog** definido por ambiente (`emendas_dev
 | Armazenamento | Delta Lake: `MERGE`, Change Data Feed, `DESCRIBE HISTORY` |
 | Ingestão | Python `requests` (extração) e Auto Loader (carga) |
 | Orquestração e IaC | Lakeflow Jobs e Databricks Asset Bundles (targets `dev` e `prod`) |
+| Visualização | Power BI Desktop, projeto em texto (`.pbip`) com os dados importados da Gold |
 | Versionamento | Git e GitHub, fluxo `develop` → `main` via pull request |
 
 ---
@@ -211,6 +221,20 @@ flowchart LR
 - `max_concurrent_runs: 1`: uma segunda execução espera a primeira terminar.
 - **Agendamento:** todo dia às 9h (Brasília), pausado em `dev` e ligado em `prod`.
 
+### 5.6 Relatório: Gold → Power BI ([powerbi/](powerbi/))
+
+O relatório lê só as duas tabelas Gold e tem duas páginas: a visão geral (imagem em [Resultados](#resultados)) e o detalhe
+de cada área:
+
+![Detalhe por área: tabela com as 27 áreas, valores reservados e pagos, e o resumo por tipo de emenda](docs/powerbi/dinheiro_por_area.png)
+
+- **Linguagem simples:** o relatório usa "reservado" no lugar de "empenhado", para quem não conhece o termo.
+- **Percentuais recalculados:** cada medida divide o total pago pelo total empenhado do que está filtrado. Somar ou tirar a
+  média dos percentuais prontos da Gold daria um número errado.
+- **Um filtro para as duas tabelas:** a tabela `anos` liga as duas Gold, então escolher um ano vale para a página inteira.
+- **Atualização manual:** os dados são importados e ficam guardados no relatório. Depois de uma execução do pipeline, abra o
+  arquivo e clique em **Refresh** (Atualizar) para trazer a Gold mais recente.
+
 ---
 
 ## 6. Decisões de engenharia
@@ -232,6 +256,7 @@ Sempre que possível, a decisão saiu do dado real ou de um teste, e não de uma
 | **Resposta principal = pago no total**, com o pago no ano como apoio | Só o pago no ano faria a Educação de 2024 parecer 18% paga, quando já são 81% |
 | Gold recalculada inteira | São 86 linhas derivadas da Silver: recalcular é rápido e não deixa total antigo para trás |
 | Change Data Feed ligado na criação | Ele só registra mudanças a partir de quando é ligado |
+| Power BI com dados importados (Import) | São 86 linhas: o relatório abre rápido e não liga o SQL Warehouse a cada clique. Em troca, só mostra dado novo depois de atualizar |
 | Catálogo como parâmetro | Nenhum nome de catálogo fixo no código; `dev` e `prod` ficam isolados também nos dados |
 
 ---
@@ -430,6 +455,41 @@ FROM emendas_dev.gold.execucao_por_funcao
 ORDER BY ano, valor_empenhado DESC;
 ```
 
+### Passo 8 · Abrir o relatório no Power BI (opcional)
+
+Precisa do [Power BI Desktop](https://www.microsoft.com/power-platform/products/power-bi/desktop), que é gratuito e só existe
+para Windows.
+
+O relatório vem sem dados e precisa saber de onde ler. São duas informações: o **workspace** (o endereço do seu Databricks) e o
+**SQL Warehouse** (a máquina que executa as consultas e entrega a Gold ao Power BI).
+
+**No Databricks, copie os dois valores:**
+
+1. No menu lateral, na seção **Lakehouse**, clique em **SQL Warehouses**.
+2. Clique no nome do seu warehouse. Na Free Edition já existe um pronto, o **Serverless Starter Warehouse**.
+3. Abra a aba **Connection details** e copie o **Server hostname** e o **HTTP path**.
+
+**No Power BI, cole os valores:**
+
+4. Abra `powerbi/emendas.pbip`. Se aparecer uma janela de conexão com `SEU-WORKSPACE`, clique em **Cancel**: esse é só o texto de
+   exemplo.
+5. Em **Home** (Página Inicial), clique na seta de **Transform data** (Transformar dados) > **Edit parameters** (Editar
+   parâmetros), preencha e clique em **OK**:
+
+   | Parâmetro | O que colar | Exemplo |
+   |---|---|---|
+   | `servidor` | **Server hostname**, sem `https://` | `dbc-1234abcd-56ef.cloud.databricks.com` |
+   | `caminho_http` | **HTTP path** | `/sql/1.0/warehouses/1234567890abcdef` |
+   | `catalogo` | Não precisa mudar | `emendas_dev` |
+
+6. Se aparecer, clique em **Apply changes** (Aplicar alterações). Depois, clique em **Refresh** (Atualizar).
+7. Quando pedir o acesso, escolha **OAuth (OIDC)** > **Sign in**, entre com a sua conta do Databricks e clique em **Connect**.
+
+O warehouse liga sozinho quando o Power BI pede os dados, então a primeira atualização pode demorar um pouco mais.
+
+Para conferir: sem nenhum ano selecionado, com os dados de 10/12/2026, a primeira página mostra 80,8% pago e R$ 134,1 bi
+reservados.
+
 ### Se algo der errado
 
 | Sintoma | Causa provável | O que fazer |
@@ -439,6 +499,7 @@ ORDER BY ano, valor_empenhado DESC;
 | Uma task `bronze` falha com erro **401** | A chave está errada ou foi colada com espaço | Apague o secret e crie de novo com a chave certa |
 | Uma task `bronze` desiste com **429** ou **5xx** | O limite da API foi atingido ou o Portal está instável | Espere alguns minutos e rode de novo |
 | Uma task falha com `AssertionError` ou, na Gold, com uma mensagem que começa com `Gold:` | Uma conferência não bateu; a mensagem diz qual | Leia a mensagem: o pipeline parou de propósito, sem publicar dado errado |
+| Power BI: `Host is not a valid domain name: SEU-WORKSPACE...` | Os parâmetros ainda têm o texto de exemplo | Clique em **Cancel** e preencha `servidor` e `caminho_http` (passo 8) |
 
 Depois de corrigir, rode de novo o comando `run` ou, na página da execução, use **Repair run** para refazer só o que falhou.
 
@@ -495,6 +556,8 @@ DROP CATALOG emendas_dev CASCADE;
 - **A estabilidade da chave tem pouca evidência.** Entre as fotos comparadas, nenhuma emenda mudou de local, mas também
   nada mudou no Portal. A regra 1, a regra 4 e o `DELETE` do `MERGE` protegem contra esse caso.
 - **Os anos não são diretamente comparáveis** no percentual total: os mais antigos tiveram mais tempo para pagar.
+- **O Power BI é atualizado à mão.** O arquivo do Power BI Desktop não se atualiza sozinho quando o job termina. Para isso, o
+  relatório precisaria estar publicado no Power BI Service.
 - **`prod` está configurado, mas não foi implantado.** Ele precisa do secret criado no catálogo `emendas`.
 - **Extração lenta por desenho:** ~1 s por página (limite da API), cerca de 10 minutos por ano.
 - **Locais genéricos:** "Nacional" e "MÚLTIPLO" aparecem em cerca de metade das linhas, o que limita análises
@@ -509,6 +572,8 @@ DROP CATALOG emendas_dev CASCADE;
 - [ ] Carga histórica de mais anos (o ano já é parâmetro)
 - [ ] Arquivo completo do Portal como fonte alternativa, para cargas maiores
 - [ ] SCD Tipo 2 na Silver, a partir do Change Data Feed
+- [ ] Atualização automática do Power BI: publicar no Power BI Service e usar a
+  [task do Power BI](https://docs.databricks.com/aws/en/jobs/powerbi) depois da Gold
 
 ---
 
@@ -523,6 +588,11 @@ DROP CATALOG emendas_dev CASCADE;
 │   ├── 01_bronze.py                  # API → landing (Volume) → Bronze, parametrizado por ano
 │   ├── 02_silver.py                  # Bronze → Silver (contrato + DQ + MERGE)
 │   └── 03_gold.sql                   # Silver → Gold (2 tabelas + conferências)
+├── powerbi/
+│   ├── emendas.pbip                  # abre o relatório no Power BI Desktop
+│   ├── emendas.SemanticModel/        # tabelas, ligações e medidas, em texto
+│   └── emendas.Report/               # páginas, visuais e tema
+├── docs/powerbi/                     # imagens do relatório usadas neste README
 ├── .gitignore
 └── README.md
 ```

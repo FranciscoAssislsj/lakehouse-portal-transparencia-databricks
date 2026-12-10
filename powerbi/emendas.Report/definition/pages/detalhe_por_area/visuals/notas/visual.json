@@ -1,0 +1,111 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualContainer/2.13.0/schema.json",
+  "name": "notas",
+  "position": {
+    "x": 826,
+    "y": 610,
+    "z": 17000,
+    "width": 420,
+    "height": 90,
+    "tabOrder": 17000
+  },
+  "visual": {
+    "visualType": "textbox",
+    "objects": {
+      "general": [
+        {
+          "properties": {
+            "paragraphs": [
+              {
+                "textRuns": [
+                  {
+                    "value": "Reservado: o governo separou o dinheiro (nome oficial: empenhado).",
+                    "textStyle": {
+                      "fontSize": "9pt",
+                      "color": "#5B6B60"
+                    }
+                  }
+                ]
+              },
+              {
+                "textRuns": [
+                  {
+                    "value": "Individual: indicada por um parlamentar, com finalidade definida ou como",
+                    "textStyle": {
+                      "fontSize": "9pt",
+                      "color": "#5B6B60"
+                    }
+                  }
+                ]
+              },
+              {
+                "textRuns": [
+                  {
+                    "value": "transferência especial, que vai direto ao estado ou município.",
+                    "textStyle": {
+                      "fontSize": "9pt",
+                      "color": "#5B6B60"
+                    }
+                  }
+                ]
+              },
+              {
+                "textRuns": [
+                  {
+                    "value": "Fonte: Portal da Transparência (CGU). O ano de 2026 não terminou.",
+                    "textStyle": {
+                      "fontSize": "9pt",
+                      "color": "#5B6B60"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "visualContainerObjects": {
+      "background": [
+        {
+          "properties": {
+            "show": {
+              "expr": {
+                "Literal": {
+                  "Value": "false"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "visualHeader": [
+        {
+          "properties": {
+            "show": {
+              "expr": {
+                "Literal": {
+                  "Value": "false"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "general": [
+        {
+          "properties": {
+            "altText": {
+              "expr": {
+                "Literal": {
+                  "Value": "'Explicação dos termos'"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "drillFilterOtherVisuals": true
+  }
+}
