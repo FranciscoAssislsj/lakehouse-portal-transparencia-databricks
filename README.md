@@ -2,7 +2,7 @@
 
 **Pipeline de dados de ponta a ponta no Databricks que extrai as emendas parlamentares da API autenticada do Portal da
 Transparência (CGU), em arquitetura medalhão sobre Delta Lake e Unity Catalog, com qualidade de dados bloqueante e
-a chave de API guardada em secret, nunca no código. O resultado é apresentado em um relatório no Power BI.**
+a chave de API guardada em secret, nunca no código.**
 
 ![Databricks](https://img.shields.io/badge/Databricks-FF3621?logo=databricks&logoColor=white)
 ![Apache Spark](https://img.shields.io/badge/PySpark-E25A1C?logo=apachespark&logoColor=white)
@@ -10,26 +10,72 @@ a chave de API guardada em secret, nunca no código. O resultado é apresentado 
 ![Unity Catalog](https://img.shields.io/badge/Unity_Catalog-1B3139?logo=databricks&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3776AB?logo=python&logoColor=white)
 ![Asset Bundles](https://img.shields.io/badge/Asset_Bundles-FF3621?logo=databricks&logoColor=white)
-![Power BI](https://img.shields.io/badge/Power_BI-F2C811)
+
+**Quer rodar o projeto?** Vá direto para o [passo a passo](#9-passo-a-passo---como-executar).
 
 ---
 
 ## Sumário
 
+- [Arquitetura](#arquitetura)
 - [Resultados](#resultados)
 - [1. Contexto e pergunta de negócio](#1-contexto-e-pergunta-de-negócio)
 - [2. Escopo](#2-escopo)
-- [3. Arquitetura](#3-arquitetura)
-- [4. Stack](#4-stack)
-- [5. Camadas em detalhe](#5-camadas-em-detalhe)
-- [6. Decisões de engenharia](#6-decisões-de-engenharia)
-- [7. Modelo de dados](#7-modelo-de-dados)
-- [8. Qualidade de dados](#8-qualidade-de-dados)
-- [9. Segurança da chave de API](#9-segurança-da-chave-de-api)
-- [10. Passo a passo - Como executar](#10-passo-a-passo---como-executar)
-- [11. Limitações conhecidas](#11-limitações-conhecidas)
-- [12. Roadmap](#12-roadmap)
-- [13. Estrutura do repositório](#13-estrutura-do-repositório)
+- [3. Stack](#3-stack)
+- [4. Camadas em detalhe e guia dos notebooks](#4-camadas-em-detalhe-e-guia-dos-notebooks)
+- [5. Decisões de engenharia](#5-decisões-de-engenharia)
+- [6. Modelo de dados](#6-modelo-de-dados)
+- [7. Qualidade de dados](#7-qualidade-de-dados)
+- [8. Segurança da chave de API](#8-segurança-da-chave-de-api)
+- [9. Passo a passo - Como executar](#9-passo-a-passo---como-executar)
+- [10. Limitações conhecidas](#10-limitações-conhecidas)
+- [11. Roadmap](#11-roadmap)
+- [12. Estrutura do repositório](#12-estrutura-do-repositório)
+
+---
+
+## Arquitetura
+
+O dado sai da API, passa por três camadas e chega à Gold pronto para responder à pergunta de negócio:
+
+```mermaid
+flowchart LR
+    ARQ[Arquivo de emendas do Portal<br/>só o cabeçalho Last-Modified]
+    API[API Portal da Transparência<br/>header chave-api-dados]
+    SEC{{Secret no Unity Catalog}}
+
+    subgraph Bronze["Bronze · dado bruto"]
+        L[/Volume landing<br/>1 JSON por página/]
+        B[(emendas_raw<br/>última foto de cada ano)]
+    end
+
+    subgraph Silver["Silver · dado confiável"]
+        S[(emendas<br/>CDF ligado)]
+    end
+
+    subgraph Gold["Gold · dado de negócio"]
+        G1[(execucao_por_funcao)]
+        G2[(execucao_por_tipo_emenda)]
+    end
+
+    ARQ -.->|publicou dado novo?| API
+    SEC -.->|dbutils.secrets.get| API
+    API -->|requests + retry<br/>conferência antes de gravar| L
+    L -->|Auto Loader<br/>availableNow| B
+    B -->|regras de DQ + MERGE<br/>só do que mudou| S
+    S -->|Spark SQL<br/>CREATE OR REPLACE| G1
+    S --> G2
+```
+
+Tudo fica num catálogo do **Unity Catalog** definido por ambiente (`emendas_dev` no desenvolvimento), com os schemas
+`bronze`, `silver` e `gold`. Arquivos brutos e checkpoints ficam em **Volumes** (`bronze.landing` e
+`bronze.checkpoints`).
+
+| Camada | Responsabilidade | Estratégia de escrita | Técnica principal |
+|---|---|---|---|
+| **Bronze** | Guardar a última extração de cada ano exatamente como veio | Append da foto nova e limpeza da anterior, depois de conferir | Auto Loader, `trigger(availableNow)`, um checkpoint por ano |
+| **Silver** | Retrato atual: uma linha por emenda × local, valores numéricos | Atualiza só o que mudou, insere e exclui, por ano | Contrato explícito, regras de DQ, `row_number`, `MERGE`, Change Data Feed |
+| **Gold** | Respostas à pergunta de negócio | Recomputação total | Spark SQL, `CREATE OR REPLACE` |
 
 ---
 
@@ -43,7 +89,7 @@ a chave de API guardada em secret, nunca no código. O resultado é apresentado 
 | 2025 | R$ 47,1 bi | R$ 38,3 bi | **81,4%** | 67,0% |
 | 2026 (parcial) | R$ 42,2 bi | R$ 29,6 bi | **70,2%** | 70,2% |
 
-A queda entre os anos **não significa que o governo está pagando menos**: 2024 teve mais tempo para quitar os restos a
+A queda entre os anos **não prova que o governo está pagando menos**: 2024 teve mais tempo para quitar os restos a
 pagar, e 2026 ainda está em andamento. No próprio ano, os três pagam proporções parecidas.
 
 A diferença aparece entre as áreas. Em 2024, entre as que tiveram mais de R$ 1 bilhão empenhado:
@@ -57,12 +103,12 @@ A diferença aparece entre as áreas. Em 2024, entre as que tiveram mais de R$ 1
 | Urbanismo | R$ 1,7 bi | 10,8% | 68,2% |
 | Desporto e lazer | R$ 1,3 bi | 2,7% | 63,5% |
 
+**"Encargos especiais" não é uma área de serviço:** nos três anos somados, 97,6% do valor são transferências especiais,
+repassadas direto a estados e municípios. Por isso o percentual pago é tão alto, mas ele não mostra em que o dinheiro foi
+usado.
+
 O tipo da emenda também pesa: em 2024, as transferências especiais foram 100% pagas no próprio ano, contra 49,2% das
 emendas de bancada.
-
-**O relatório no Power BI**, com os três anos somados ([como abrir](#passo-8--abrir-o-relatório-no-power-bi-opcional)):
-
-![Visão geral do relatório: 80,8% dos R$ 134,1 bilhões reservados já foram pagos, com o percentual por área e por ano](docs/powerbi/visao_geral.png)
 
 **O pipeline em números:** 3 anos, 19.328 linhas na Silver, 7 tasks no job, e os totais de registros, empenhado e pago
 iguais na Silver e nas duas tabelas Gold.
@@ -98,54 +144,7 @@ O objetivo é entregar uma base analítica que seja:
 
 ---
 
-## 3. Arquitetura
-
-```mermaid
-flowchart LR
-    ARQ[Arquivo de emendas do Portal<br/>só o cabeçalho Last-Modified]
-    API[API Portal da Transparência<br/>header chave-api-dados]
-    SEC{{Secret no Unity Catalog}}
-
-    subgraph Bronze["Bronze · dado bruto"]
-        L[/Volume landing<br/>1 JSON por página/]
-        B[(emendas_raw<br/>última foto de cada ano)]
-    end
-
-    subgraph Silver["Silver · dado confiável"]
-        S[(emendas<br/>CDF ligado)]
-    end
-
-    subgraph Gold["Gold · dado de negócio"]
-        G1[(execucao_por_funcao)]
-        G2[(execucao_por_tipo_emenda)]
-    end
-
-    PBI[Power BI<br/>relatório de 2 páginas]
-
-    ARQ -.->|publicou dado novo?| API
-    SEC -.->|dbutils.secrets.get| API
-    API -->|requests + retry<br/>conferência antes de gravar| L
-    L -->|Auto Loader<br/>availableNow| B
-    B -->|regras de DQ + MERGE<br/>só do que mudou| S
-    S -->|Spark SQL<br/>CREATE OR REPLACE| G1
-    S --> G2
-    G1 --> PBI
-    G2 --> PBI
-```
-
-Tudo fica num catálogo do **Unity Catalog** definido por ambiente (`emendas_dev` no desenvolvimento), com os schemas
-`bronze`, `silver` e `gold`. Arquivos brutos e checkpoints ficam em **Volumes** (`bronze.landing` e
-`bronze.checkpoints`).
-
-| Camada | Responsabilidade | Estratégia de escrita | Técnica principal |
-|---|---|---|---|
-| **Bronze** | Guardar a última extração de cada ano exatamente como veio | Append da foto nova e limpeza da anterior, depois de conferir | Auto Loader, `trigger(availableNow)`, um checkpoint por ano |
-| **Silver** | Retrato atual: uma linha por emenda × local, valores numéricos | Atualiza só o que mudou, insere e exclui, por ano | Contrato explícito, regras de DQ, `row_number`, `MERGE`, Change Data Feed |
-| **Gold** | Respostas à pergunta de negócio | Recomputação total | Spark SQL, `CREATE OR REPLACE` |
-
----
-
-## 4. Stack
+## 3. Stack
 
 | Categoria | Tecnologias |
 |---|---|
@@ -155,14 +154,33 @@ Tudo fica num catálogo do **Unity Catalog** definido por ambiente (`emendas_dev
 | Armazenamento | Delta Lake: `MERGE`, Change Data Feed, `DESCRIBE HISTORY` |
 | Ingestão | Python `requests` (extração) e Auto Loader (carga) |
 | Orquestração e IaC | Lakeflow Jobs e Databricks Asset Bundles (targets `dev` e `prod`) |
-| Visualização | Power BI Desktop, projeto em texto (`.pbip`) com os dados importados da Gold |
+| Visualização (extra) | Power BI Desktop, projeto em texto (`.pbip`) com os dados importados da Gold |
 | Versionamento | Git e GitHub, fluxo `develop` → `main` via pull request |
 
 ---
 
-## 5. Camadas em detalhe
+## 4. Camadas em detalhe e guia dos notebooks
 
-### 5.1 Extração: API → landing ([src/01_bronze.py](src/01_bronze.py))
+Esta seção é um resumo. **A explicação técnica completa está nos notebooks:** antes de cada trecho de código, um texto conta o
+que ele faz e por que foi feito assim.
+
+| Se você quer entender... | Abra | Seção do notebook |
+|---|---|---|
+| Como a API é chamada, com chave, limite e novas tentativas | [01_bronze.py](src/01_bronze.py) | 3 |
+| Como o pipeline decide se vale a pena extrair | [01_bronze.py](src/01_bronze.py) | 4.1 |
+| O que é conferido antes e depois de gravar os arquivos | [01_bronze.py](src/01_bronze.py) | 4.2 e 4.3 |
+| Como o Auto Loader carrega só os arquivos novos | [01_bronze.py](src/01_bronze.py) | 5 |
+| As colunas e os tipos da Silver (contrato) | [02_silver.py](src/02_silver.py) | 2 |
+| As regras de qualidade e o destino de cada uma | [02_silver.py](src/02_silver.py) | 5 |
+| Como o `MERGE` atualiza só o que mudou | [02_silver.py](src/02_silver.py) | 7 |
+| O que mudou na última execução, com o valor antigo e o novo | [02_silver.py](src/02_silver.py) | 9 |
+| Como os percentuais da Gold são calculados | [03_gold.sql](src/03_gold.sql) | 2 |
+| Como a Gold é conferida com a Silver | [03_gold.sql](src/03_gold.sql) | 4 |
+
+No GitHub, os notebooks aparecem como código com comentários. Para ver os textos formatados e os resultados, abra a execução do
+job no Databricks (**Jobs & Pipelines** > `pipeline_emendas` > **Runs**) e clique em uma task.
+
+### 4.1 Extração: API → landing ([src/01_bronze.py](src/01_bronze.py))
 
 - **Pergunta antes de extrair** (`extrair = auto`): uma chamada `HEAD` lê a data de publicação (`Last-Modified`) do
   arquivo de emendas do Portal, sem baixá-lo. A API só é chamada se o arquivo for mais novo que a última carga do ano.
@@ -177,7 +195,7 @@ Tudo fica num catálogo do **Unity Catalog** definido por ambiente (`emendas_dev
 - Caminho determinístico: `landing/emendas/ano=AAAA/extracao=AAAA-MM-DD/pagina_NNNN.json`. Cada dia de extração é
   uma "foto" completa do ano; rodar duas vezes no mesmo dia regrava a mesma pasta.
 
-### 5.2 Bronze: landing → Delta ([src/01_bronze.py](src/01_bronze.py))
+### 4.2 Bronze: landing → Delta ([src/01_bronze.py](src/01_bronze.py))
 
 O Auto Loader lê só a pasta do ano, com `trigger(availableNow=True)`: processa o que é novo e para. Uma tabela
 (`emendas_raw`) recebe todos os anos, com **um checkpoint por ano**, o que permite reprocessar um ano sozinho. A pasta
@@ -186,23 +204,23 @@ O Auto Loader lê só a pasta do ano, com `trigger(availableNow=True)`: processa
 Depois das conferências, o notebook apaga as fotos anteriores **daquele ano** na Bronze e na landing, e confere de novo.
 Se alguma conferência falhar, a task para antes da limpeza e nada é apagado.
 
-### 5.3 Silver: Bronze → retrato atual ([src/02_silver.py](src/02_silver.py))
+### 4.3 Silver: Bronze → retrato atual ([src/02_silver.py](src/02_silver.py))
 
 1. Cria a tabela com **schema explícito** (contrato) antes de qualquer dado.
 2. Lê só a **última foto** do ano (`extracao` mais recente).
 3. Converte os valores, que chegam como texto (`"14.588.000,00"`), para `DECIMAL(18,2)`.
-4. Aplica as [regras de qualidade](#8-qualidade-de-dados).
+4. Aplica as [regras de qualidade](#7-qualidade-de-dados).
 5. Faz o `MERGE` por chave, **só no ano processado**: atualiza a linha se a foto for mais nova **e** algum campo for
    diferente, insere o que é novo e apaga o que sumiu da foto. Roda o `MERGE` uma segunda vez para provar que ele
    afeta **0 linhas**.
 
-### 5.4 Gold: Silver → respostas ([src/03_gold.sql](src/03_gold.sql))
+### 4.4 Gold: Silver → respostas ([src/03_gold.sql](src/03_gold.sql))
 
 Duas tabelas 100% SQL, com `CREATE OR REPLACE TABLE ... COMMENT`: `execucao_por_funcao` (responde à pergunta de negócio) e
 `execucao_por_tipo_emenda` (o mesmo dinheiro, por tipo de emenda). Os percentuais são calculados **sobre os totais**, não
 pela média das emendas. No fim, `assert_true` falha a task se a soma de alguma tabela não for igual à da Silver.
 
-### 5.5 Orquestração ([resources/pipeline_emendas.job.yml](resources/pipeline_emendas.job.yml))
+### 4.5 Orquestração ([resources/pipeline_emendas.job.yml](resources/pipeline_emendas.job.yml))
 
 ```mermaid
 flowchart LR
@@ -228,10 +246,13 @@ Execução de 10/12/2026, com as 7 tasks verdes:
 Os 7 minutos da `bronze_2024` incluem cerca de 5 de espera: outra execução ainda estava rodando, e `max_concurrent_runs: 1`
 segura a seguinte.
 
-### 5.6 Relatório: Gold → Power BI ([powerbi/](powerbi/))
+### 4.6 Extra opcional: relatório no Power BI ([powerbi/](powerbi/))
 
-O relatório lê só as duas tabelas Gold e tem duas páginas: a visão geral (imagem em [Resultados](#resultados)) e o detalhe
-de cada área:
+O pipeline termina na Gold. O relatório é um extra, fora do job, para mostrar os dados de forma visual
+([como abrir](#passo-8--abrir-o-relatório-no-power-bi-opcional)). Ele lê só as duas tabelas Gold e tem duas páginas, aqui com os
+três anos somados:
+
+![Visão geral do relatório: 80,8% dos R$ 134,1 bilhões reservados já foram pagos, com o percentual por área e por ano](docs/powerbi/visao_geral.png)
 
 ![Detalhe por área: tabela com as 27 áreas, valores reservados e pagos, e o resumo por tipo de emenda](docs/powerbi/dinheiro_por_area.png)
 
@@ -244,7 +265,7 @@ de cada área:
 
 ---
 
-## 6. Decisões de engenharia
+## 5. Decisões de engenharia
 
 Sempre que possível, a decisão saiu do dado real ou de um teste, e não de uma suposição.
 
@@ -268,7 +289,7 @@ Sempre que possível, a decisão saiu do dado real ou de um teste, e não de uma
 
 ---
 
-## 7. Modelo de dados
+## 6. Modelo de dados
 
 ### Bronze · `<catalogo>.bronze.emendas_raw`
 
@@ -314,7 +335,7 @@ As duas têm as mesmas medidas:
 
 ---
 
-## 8. Qualidade de dados
+## 7. Qualidade de dados
 
 As regras 1 a 3 vieram do perfil da Bronze, e a 4 é uma trava preventiva. Cada uma tem um destino decidido. Contagens sobre
 2024, 2025 e 2026:
@@ -345,7 +366,7 @@ Resultado da última carga de cada ano (extrações de 09 e 10/12/2026):
 
 ---
 
-## 9. Segurança da chave de API
+## 8. Segurança da chave de API
 
 - A chave fica num **secret do Unity Catalog** (`<catalogo>.credenciais.chave_api`). O código recebe só o **nome**
   do schema e da key, por parâmetro.
@@ -357,10 +378,21 @@ Resultado da última carga de cada ano (extrações de 09 e 10/12/2026):
 
 ---
 
-## 10. Passo a passo - Como executar
+## 9. Passo a passo - Como executar
 
-Passo a passo do zero, em qualquer computador com Windows, macOS ou Linux. O processamento acontece todo no Databricks: no
-seu computador ficam só o Git e a Databricks CLI. Reserve cerca de uma hora, a maior parte de espera pela primeira carga.
+Do zero ao resultado, em Windows, macOS ou Linux. O processamento acontece todo no Databricks: no seu computador ficam só o
+Git e a Databricks CLI. Reserve cerca de uma hora, a maior parte de espera pela primeira carga.
+
+| Passo | O que você faz | Onde |
+|---|---|---|
+| 1 | Cria a conta no Databricks | Navegador |
+| 2 | Pede a chave da API | Navegador |
+| 3 | Instala o Git e a Databricks CLI | Terminal |
+| 4 | Baixa o projeto e entra no workspace | Terminal |
+| 5 | Guarda a chave no Databricks | Databricks |
+| 6 | Publica e roda o pipeline | Terminal |
+| 7 | Vê o resultado | Databricks |
+| 8 | Abre o relatório (opcional) | Power BI |
 
 ### Passo 1 · Criar a conta no Databricks
 
@@ -379,11 +411,28 @@ seu computador ficam só o Git e a Databricks CLI. Reserve cerca de uma hora, a 
 
 ### Passo 3 · Instalar o Git e a Databricks CLI
 
-| Sistema | Comandos |
-|---|---|
-| Windows (PowerShell) | `winget install --id Git.Git -e` e `winget install --id Databricks.DatabricksCLI -e` |
-| macOS (Homebrew) | `brew install git` e `brew install databricks/tap/databricks` |
-| Linux (Debian/Ubuntu) | `sudo apt install git curl` e `curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh \| sudo sh` |
+Abra o terminal (no Windows, o **PowerShell**) e rode os comandos do seu sistema.
+
+**Windows:**
+
+```powershell
+winget install --id Git.Git -e
+winget install --id Databricks.DatabricksCLI -e
+```
+
+**macOS** (com [Homebrew](https://brew.sh)):
+
+```bash
+brew install git
+brew install databricks/tap/databricks
+```
+
+**Linux** (Debian ou Ubuntu):
+
+```bash
+sudo apt install git curl
+curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sudo sh
+```
 
 **Feche e abra o terminal** e confira. Os dois comandos precisam mostrar uma versão (o projeto foi testado com a CLI 1.28.0):
 
@@ -393,6 +442,8 @@ databricks --version
 ```
 
 ### Passo 4 · Baixar o projeto e entrar no workspace
+
+O primeiro comando baixa o projeto, e o segundo entra na pasta dele. **Fique nessa pasta até o fim do passo 6:**
 
 ```bash
 git clone https://github.com/FranciscoAssislsj/lakehouse-portal-transparencia-databricks.git
@@ -420,14 +471,15 @@ O job cria quase toda a estrutura sozinho, mas a chave precisa existir **antes**
    clicar em **Run**):
 
    ```sql
-   CREATE CATALOG IF NOT EXISTS emendas_dev;
-   CREATE SCHEMA IF NOT EXISTS emendas_dev.credenciais;
+   CREATE CATALOG IF NOT EXISTS emendas_dev;              -- o catálogo precisa existir antes do schema
+   CREATE SCHEMA IF NOT EXISTS emendas_dev.credenciais;   -- onde a chave vai ficar
    ```
 
 2. No menu lateral, abra **Catalog** > `emendas_dev` > `credenciais` > **Create** > **Secret**.
 3. Em nome, escreva `chave_api`. Em valor, cole a chave do passo 2, sem espaços nem aspas. Clique em **Create**.
 
-Para conferir, este comando deve mostrar `emendas_dev.credenciais.chave_api` (ele não mostra o valor):
+Para conferir, volte ao terminal e rode o comando abaixo. A resposta deve ter `emendas_dev.credenciais.chave_api` em
+`full_name`. O valor da chave vem vazio, por segurança:
 
 ```bash
 databricks secrets-uc list-secrets --catalog-name emendas_dev --schema-name credenciais --profile emendas
@@ -435,7 +487,7 @@ databricks secrets-uc list-secrets --catalog-name emendas_dev --schema-name cred
 
 ### Passo 6 · Publicar e rodar o pipeline
 
-Dentro da pasta do projeto, um comando por vez:
+No terminal, ainda na pasta do projeto, rode um comando por vez:
 
 ```bash
 databricks bundle validate --strict -t dev --profile emendas
@@ -446,21 +498,28 @@ databricks bundle run pipeline_emendas -t dev --profile emendas
 | Comando | O que faz | O que deve aparecer |
 |---|---|---|
 | `validate` | Confere a configuração, sem criar nada | `Validation OK!` |
-| `deploy` | Envia os notebooks e cria o job | `Resources: 1 created`, sem erro |
+| `deploy` | Envia os notebooks e cria o job | `Resources: 1 created` ou outra mensagem de conclusão, sem erro |
 | `run` | Roda as 7 tasks, da API à Gold | Um link para acompanhar e, no fim, `TERMINATED SUCCESS` |
 
 A primeira execução baixa os três anos e leva cerca de 35 minutos. As seguintes, sem dado novo no Portal, levam de 5 a
 10 minutos. Fechar o terminal não interrompe o job: ele continua no Databricks, em **Jobs & Pipelines**.
 
+Em `dev`, o agendamento fica pausado: o pipeline só roda quando você manda.
+
 ### Passo 7 · Ver o resultado
 
-No SQL Editor, a resposta à pergunta de negócio:
+O notebook da Gold já mostra a resposta à pergunta de negócio, sem precisar escrever nenhuma consulta:
 
-```sql
-SELECT ano, funcao, valor_empenhado, valor_pago_total, pct_pago_total
-FROM emendas_dev.gold.execucao_por_funcao
-ORDER BY ano, valor_empenhado DESC;
-```
+1. No menu lateral, abra **Jobs & Pipelines** e clique em `[dev seu_usuario] pipeline_emendas`. Na aba **Runs**, abra a última
+   execução.
+2. Clique na task **gold**.
+3. Vá até a **seção 2**: a tabela mostra, para cada ano e área, o empenhado, o pago e o `pct_pago_total`, que é a resposta
+   principal. A **seção 3** mostra o mesmo por tipo de emenda.
+
+Seus números podem ser um pouco diferentes dos que estão em [Resultados](#resultados), porque o Portal continua registrando
+pagamentos.
+
+Para entender como se chegou a esses números, siga o [guia dos notebooks](#4-camadas-em-detalhe-e-guia-dos-notebooks).
 
 ### Passo 8 · Abrir o relatório no Power BI (opcional)
 
@@ -494,8 +553,8 @@ O relatório vem sem dados e precisa saber de onde ler. São duas informações:
 
 O warehouse liga sozinho quando o Power BI pede os dados, então a primeira atualização pode demorar um pouco mais.
 
-Para conferir: sem nenhum ano selecionado, com os dados de 10/12/2026, a primeira página mostra 80,8% pago e R$ 134,1 bi
-reservados.
+Para conferir, escolha um ano no relatório e compare com a tabela da task **gold** (passo 7). Como referência, com os dados de
+10/12/2026 e nenhum ano selecionado, a primeira página mostra 80,8% pago e R$ 134,1 bi reservados.
 
 ### Se algo der errado
 
@@ -528,18 +587,10 @@ Para forçar a extração em uma execução:
 databricks bundle run pipeline_emendas -t dev --profile emendas --params extrair=sim
 ```
 
-**Ver o que mudou** em cada atualização da Silver, com o valor antigo e o novo:
-
-```sql
-SELECT codigo_emenda, _change_type, valor_pago, valor_resto_pago, _commit_timestamp
-FROM table_changes('emendas_dev.silver.emendas', 1)
-WHERE _change_type LIKE 'update%';
-```
-
 Os notebooks também rodam sozinhos, no Git folder do workspace: `catalogo` e `ano` são widgets com valor padrão.
 
-**Remover tudo:** o primeiro comando apaga o job e os notebooks publicados. O segundo, no SQL Editor, apaga **todos** os
-dados, inclusive o secret:
+**Remover tudo:** o primeiro comando, no terminal, pede confirmação e apaga o job e os notebooks publicados. O segundo, no SQL
+Editor, apaga **todos** os dados, inclusive o secret, e não dá para desfazer:
 
 ```bash
 databricks bundle destroy -t dev --profile emendas
@@ -551,7 +602,7 @@ DROP CATALOG emendas_dev CASCADE;
 
 ---
 
-## 11. Limitações conhecidas
+## 10. Limitações conhecidas
 
 - **A extração de um ano é sempre completa.** A API não filtra por data de alteração, então não dá para pedir só as
   emendas que mudaram. Em escala maior, o caminho seria o arquivo completo do Portal (um download no lugar de ~1.300
@@ -572,7 +623,7 @@ DROP CATALOG emendas_dev CASCADE;
 
 ---
 
-## 12. Roadmap
+## 11. Roadmap
 
 - [ ] CI com `databricks bundle validate --strict` em pull request
 - [ ] `permissions` e `run_as` no target `prod`
@@ -584,7 +635,7 @@ DROP CATALOG emendas_dev CASCADE;
 
 ---
 
-## 13. Estrutura do repositório
+## 12. Estrutura do repositório
 
 ```
 .
