@@ -11,17 +11,15 @@
 # MAGIC | **Parâmetros** | `catalogo` · `ano` (a fatia) · `extrair` (`auto`, `sim` ou `nao`) |
 # MAGIC | **Entra** | API do Portal da Transparência: `/api-de-dados/emendas?ano=AAAA&pagina=N` |
 # MAGIC | **Sai** | `landing/emendas/ano=AAAA/extracao=AAAA-MM-DD/pagina_NNNN.json` e `<catalogo>.bronze.emendas_raw` |
-# MAGIC | **Memória** | `checkpoints/emendas/ano=AAAA`: um checkpoint por ano, uma tabela para todos |
-# MAGIC | **Chave** | lida do secret `<catalogo>.credenciais.chave_api`, nunca escrita no código |
-# MAGIC | **Retenção** | só a **última foto** de cada ano fica na landing e na Bronze; as anteriores são apagadas depois das conferências |
-# MAGIC | **Regra** | um notebook só; o ano é widget. Outro ano = outro parâmetro, nunca um notebook copiado |
+# MAGIC | **Chave** | secret `<catalogo>.credenciais.chave_api`, nunca no código |
+# MAGIC | **Regra** | um checkpoint por ano; só a última foto de cada ano fica na landing e na Bronze |
+# MAGIC | **Funções** | extração `extrair_ano` · conferência `conferir_extracao`, `conferir_bronze_landing` · carga `gravar_landing`, `carregar_bronze` · retenção `manter_ultima_foto` |
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ## 1 · Parâmetros
-# MAGIC O catálogo vem de fora (widget ou job): no target `dev` será `emendas_dev`, no `prod` será `emendas`.
-# MAGIC Por isso nenhum nome de catálogo aparece fixo no resto do código.
+# MAGIC O catálogo vem do job (`emendas_dev` em dev, `emendas` em prod): nenhum nome fixo no código.
 
 # COMMAND ----------
 
@@ -35,33 +33,33 @@ CKPT     = f"/Volumes/{CATALOGO}/bronze/checkpoints"
 
 # MAGIC %md
 # MAGIC ## 2 · Estrutura (DDL idempotente)
-# MAGIC `IF NOT EXISTS` deixa rodar quantas vezes quiser: na 1ª cria, nas outras não faz nada.
-# MAGIC Os schemas das três camadas nascem juntos; os volumes `landing` (arquivos crus) e `checkpoints`
-# MAGIC (memória do Auto Loader) ficam na Bronze.
+# MAGIC `IF NOT EXISTS`: na 1ª execução cria, nas outras não faz nada.
 
 # COMMAND ----------
 
-for ddl in [
-    f"CREATE CATALOG IF NOT EXISTS {CATALOGO}",
-    f"CREATE SCHEMA  IF NOT EXISTS {CATALOGO}.bronze",
-    f"CREATE SCHEMA  IF NOT EXISTS {CATALOGO}.silver",
-    f"CREATE SCHEMA  IF NOT EXISTS {CATALOGO}.gold",
-    f"CREATE VOLUME  IF NOT EXISTS {CATALOGO}.bronze.landing",
-    f"CREATE VOLUME  IF NOT EXISTS {CATALOGO}.bronze.checkpoints",
-]:
-    spark.sql(ddl)
+def garantir_estrutura(catalogo):
+    """Cria catálogo, schemas e volumes se ainda não existirem (rodar de novo não muda nada)."""
+    comandos = [
+        f"CREATE CATALOG IF NOT EXISTS {catalogo}",
+        f"CREATE SCHEMA  IF NOT EXISTS {catalogo}.bronze",
+        f"CREATE SCHEMA  IF NOT EXISTS {catalogo}.silver",
+        f"CREATE SCHEMA  IF NOT EXISTS {catalogo}.gold",
+        f"CREATE VOLUME  IF NOT EXISTS {catalogo}.bronze.landing",
+        f"CREATE VOLUME  IF NOT EXISTS {catalogo}.bronze.checkpoints",
+    ]
+    for comando in comandos:
+        spark.sql(comando)
 
+
+garantir_estrutura(CATALOGO)
 display(spark.sql(f"SHOW SCHEMAS IN {CATALOGO}"))
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ## 3 · Chamar a API
-# MAGIC - A chave vai no **header** `chave-api-dados`, lida do secret do Unity Catalog. Só o **nome** do secret vem de
-# MAGIC   parâmetro; o valor nunca aparece no código.
-# MAGIC - `chamar()` tenta de novo só quando vale a pena: **429** (passou do limite) e **5xx** (servidor instável),
-# MAGIC   esperando 1, 2, 4, 8 s (`2**i`). Outro 4xx (chave errada, URL errada) falha na hora: repetir não resolve.
-# MAGIC - O Portal permite ~90 chamadas/min durante o dia: uma pausa de 0,7 s entre chamadas nos mantém abaixo disso.
+# MAGIC Chave no header `chave-api-dados`, lida do secret. Repete só em **429** e **5xx** (espera `2**i` s); outro 4xx
+# MAGIC falha na hora, porque repetir não resolve. Pausa de 0,7 s entre chamadas (limite de ~90/min).
 
 # COMMAND ----------
 
@@ -101,14 +99,8 @@ def chamar(endpoint, params, tentativas=5):
 
 # MAGIC %md
 # MAGIC ## 4 · Extrair um ano para a landing
-# MAGIC - A API **não informa o total**: pedimos a página 1, 2, 3... até vir uma página **vazia**.
-# MAGIC - Tudo fica em memória primeiro e **só é gravado depois de conferido**. Na landing nunca entra um ano pela metade.
-# MAGIC - Caminho (opção B): `landing/emendas/ano=AAAA/extracao=AAAA-MM-DD/pagina_NNNN.json`. Cada dia de extração gera
-# MAGIC   caminhos novos, que o Auto Loader lê como arquivos novos; rodar 2× no mesmo dia regrava os mesmos caminhos.
-# MAGIC - O parâmetro `extrair` decide se a API é chamada:
-# MAGIC   - `auto` (padrão): só extrai se o Portal publicou dado novo (seção 4.1);
-# MAGIC   - `sim`: extrai sempre;
-# MAGIC   - `nao`: nunca extrai, só recarrega o que já está na landing (plano B).
+# MAGIC A API não informa o total: pedimos página por página até vir uma **vazia**. Tudo fica em memória e só é gravado
+# MAGIC depois de conferido. `extrair`: `auto` (só se o Portal publicou), `sim` (sempre) ou `nao` (só recarrega a landing).
 
 # COMMAND ----------
 
@@ -151,18 +143,9 @@ def extrair_ano(ano):
 
 # MAGIC %md
 # MAGIC ### 4.1 · Vale a pena extrair?
-# MAGIC Um pagamento feito hoje pode mudar uma emenda de 2024, então **todos os anos** precisam ficar atualizados. Só que a
-# MAGIC API não informa o que mudou, nem quando. Para não baixar tudo à toa, perguntamos antes: o Portal também publica um
-# MAGIC arquivo com todas as emendas, e o cabeçalho `Last-Modified` dele diz quando o dado foi atualizado. O `HEAD` pede
-# MAGIC **só o cabeçalho**, sem baixar o arquivo.
-# MAGIC
-# MAGIC No modo `auto`, extraímos quando:
-# MAGIC | Situação | Por quê |
-# MAGIC |---|---|
-# MAGIC | o ano ainda não está na Bronze | primeira carga |
-# MAGIC | o arquivo é mais novo que a nossa última carga (`_ingested_at`) | o Portal publicou dado novo |
-# MAGIC | a última carga tem mais de 7 dias | segurança: o arquivo e a API podem não ser atualizados juntos |
-# MAGIC | não deu para ler a data do arquivo | na dúvida, extrai |
+# MAGIC A API não diz o que mudou. Um `HEAD` no arquivo de emendas do Portal lê só a data de publicação (`Last-Modified`),
+# MAGIC sem baixar nada. No modo `auto`, extrai na 1ª carga do ano, se o arquivo for mais novo que a última carga, se a
+# MAGIC última carga tiver 7 dias ou mais (arquivo e API podem não andar juntos) ou se não der para ler a data.
 
 # COMMAND ----------
 
@@ -209,33 +192,31 @@ def decidir(portal, carga, agora):
     return False, "nada novo no Portal desde a última carga"
 
 
-if MODO == "auto":
-    portal = data_do_portal()
-    carga  = data_da_ultima_carga(ANO)
-    EXTRAIR, motivo = decidir(portal, carga, datetime.now(timezone.utc))
-    print(f"Portal atualizado em: {portal} · última carga de {ANO}: {carga}")
-else:
-    EXTRAIR, motivo = MODO == "sim", f"extrair = {MODO}"
+def vale_extrair(modo, ano):
+    """Aplica o parâmetro extrair: sim/nao decidem direto; auto compara a data do Portal com a última carga."""
+    if modo != "auto":
+        return modo == "sim", f"extrair = {modo}"
 
+    portal = data_do_portal()
+    carga  = data_da_ultima_carga(ano)
+    print(f"Portal atualizado em: {portal} · última carga de {ano}: {carga}")
+    return decidir(portal, carga, datetime.now(timezone.utc))
+
+
+EXTRAIR, motivo = vale_extrair(MODO, ANO)
 print(f"ano {ANO} · extrair da API? {EXTRAIR} ({motivo})")
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ### 4.2 · Conferir antes de gravar
-# MAGIC | Conferência | Por quê |
-# MAGIC |---|---|
-# MAGIC | veio pelo menos 1 registro | ano sem dado = ano errado ou API fora do ar |
-# MAGIC | toda página, menos a última, veio com 15 | página "curta" no meio = a paginação falhou e perdemos registros |
-# MAGIC | todo registro é do ano pedido | o filtro `ano` foi respeitado |
-# MAGIC
-# MAGIC Se alguma falhar, o `assert` **para a task** e nada é gravado.
+# MAGIC Pelo menos 1 registro; toda página, menos a última, com 15 (página curta no meio = registro perdido); todo
+# MAGIC registro do ano pedido. Se algo falhar, o `assert` para a task e nada é gravado.
 
 # COMMAND ----------
 
-if EXTRAIR:
-    paginas = extrair_ano(ANO)
-
+def conferir_extracao(paginas, ano):
+    """Confere as páginas antes de gravar; falha a task se algo estiver errado. Devolve o total de registros."""
     total  = 0     # quantas emendas vieram
     curtas = []    # números das páginas do meio que vieram com menos de 15
     fora   = 0     # quantas emendas são de outro ano
@@ -248,13 +229,19 @@ if EXTRAIR:
             curtas.append(numero)
 
         for emenda in pagina:
-            if str(emenda["ano"]) != str(ANO):
+            if str(emenda["ano"]) != str(ano):
                 fora = fora + 1
 
-    print(f"ano {ANO}: {len(paginas)} páginas · {total} registros · páginas curtas no meio: {curtas} · de outro ano: {fora}")
-    assert total > 0,  f"ano {ANO}: a API não devolveu nenhum registro"
-    assert not curtas, f"ano {ANO}: páginas incompletas no meio da paginação: {curtas}"
-    assert fora == 0,  f"ano {ANO}: {fora} registros de outro ano"
+    print(f"ano {ano}: {len(paginas)} páginas · {total} registros · páginas curtas no meio: {curtas} · de outro ano: {fora}")
+    assert total > 0,  f"ano {ano}: a API não devolveu nenhum registro"
+    assert not curtas, f"ano {ano}: páginas incompletas no meio da paginação: {curtas}"
+    assert fora == 0,  f"ano {ano}: {fora} registros de outro ano"
+    return total
+
+
+if EXTRAIR:
+    paginas = extrair_ano(ANO)
+    total   = conferir_extracao(paginas, ANO)
 else:
     print(f"pulando a API ({motivo}): vou usar o que já está na landing")
 
@@ -262,22 +249,30 @@ else:
 
 # MAGIC %md
 # MAGIC ### 4.3 · Gravar na landing e conferir landing × API
-# MAGIC Limpamos a pasta do dia antes de gravar (rodar 2× no mesmo dia não deixa página velha sobrando).
-# MAGIC Depois relemos os arquivos com o Spark: a contagem tem que bater com o que a API entregou.
+# MAGIC A pasta do dia é limpa antes (rodar 2× no mesmo dia não deixa página velha); depois a contagem relida tem que
+# MAGIC bater com a API.
 
 # COMMAND ----------
 
-if EXTRAIR:
-    dbutils.fs.rm(PASTA, recurse=True)          # apaga a pasta de hoje, se já existir
-    os.makedirs(PASTA, exist_ok=True)           # cria a pasta (vazia)
+def contar_na_landing(pasta):
+    """Relê com o Spark os arquivos JSON de uma pasta da landing e conta os registros."""
+    return spark.read.option("multiLine", True).json(pasta).count()
+
+
+def gravar_landing(paginas, pasta):
+    """Grava uma página por arquivo, numa pasta limpa (rodar 2× no mesmo dia não deixa página velha sobrando)."""
+    dbutils.fs.rm(pasta, recurse=True)          # apaga a pasta de hoje, se já existir
+    os.makedirs(pasta, exist_ok=True)           # cria a pasta (vazia)
 
     for numero, pagina in enumerate(paginas, start=1):
-        arquivo = f"{PASTA}/pagina_{numero:04d}.json"      # 0001, 0002 ... (4 dígitos, ordena certinho)
+        arquivo = f"{pasta}/pagina_{numero:04d}.json"      # 0001, 0002 ... (4 dígitos, ordena certinho)
         with open(arquivo, "w", encoding="utf-8") as f:
             json.dump(pagina, f, ensure_ascii=False)        # grava a página como veio da API
 
-    # relê tudo o que foi gravado e conta as linhas
-    na_landing = spark.read.option("multiLine", True).json(PASTA).count()
+
+if EXTRAIR:
+    gravar_landing(paginas, PASTA)
+    na_landing = contar_na_landing(PASTA)
     print(f"API: {total} · landing: {na_landing}")
     assert na_landing == total, f"landing ({na_landing}) não bate com a API ({total})"
 
@@ -285,14 +280,9 @@ if EXTRAIR:
 
 # MAGIC %md
 # MAGIC ## 5 · Da landing para a Bronze (Auto Loader)
-# MAGIC - **Uma tabela** para todos os anos (`emendas_raw`) e **um checkpoint por ano** (opção A): anos podem rodar em
-# MAGIC   paralelo e um ano pode ser reprocessado sozinho.
-# MAGIC - O Auto Loader lê só a pasta do ano (`landing/emendas/ano=AAAA/`) e anota no checkpoint cada arquivo já lido.
-# MAGIC   Na 2ª execução, sem arquivo novo, entram **0 linhas**.
-# MAGIC - `availableNow`: lê o que há de novo **e para** (não fica ligado esperando).
-# MAGIC - A pasta `extracao=AAAA-MM-DD` vira a coluna `extracao`. O `ano` já vem dentro do JSON, por isso não é lido do caminho.
-# MAGIC - Duas colunas de controle: `_ingested_at` (quando entrou; é a **versão** usada no MERGE da Silver) e
-# MAGIC   `_source_file` (de qual arquivo veio).
+# MAGIC Uma tabela para todos os anos e **um checkpoint por ano**: um ano pode ser reprocessado sozinho. O checkpoint
+# MAGIC lembra os arquivos lidos, então a 2ª execução ingere **0 linhas**; `availableNow` lê o que é novo e para.
+# MAGIC A pasta `extracao=` vira coluna; `_ingested_at` é a versão usada no MERGE da Silver.
 
 # COMMAND ----------
 
@@ -301,84 +291,95 @@ from pyspark.sql import functions as F
 ORIGEM   = f"{LANDING}/{TOPICO}/ano={ANO}"           # só as pastas deste ano
 CKPT_ANO = f"{CKPT}/{TOPICO}/ano={ANO}"              # um checkpoint por ano
 
-# quantas linhas a tabela tinha antes (0 se ainda não existe)
-if spark.catalog.tableExists(TABELA):
-    linhas_antes = spark.table(TABELA).count()
-else:
-    linhas_antes = 0
+def contar_linhas(tabela):
+    """Linhas da tabela, ou 0 se ela ainda não existe."""
+    if spark.catalog.tableExists(tabela):
+        return spark.table(tabela).count()
+    return 0
 
-leitura = (
-    spark.readStream.format("cloudFiles")                                  # cloudFiles = Auto Loader
-    .option("cloudFiles.format", "json")                                   # os arquivos são JSON
-    .option("multiLine", "true")                                           # cada arquivo é uma lista inteira
-    .option("cloudFiles.inferColumnTypes", "true")                         # descobre os tipos (número, texto...)
-    .option("cloudFiles.schemaLocation", f"{CKPT_ANO}/_schema")            # onde guarda o schema descoberto
-    .option("cloudFiles.partitionColumns", "extracao")                     # extracao=... do caminho vira coluna
-    .load(ORIGEM)
-    .withColumn("_ingested_at", F.current_timestamp())                     # quando a linha entrou
-    .withColumn("_source_file", F.col("_metadata.file_path"))              # de qual arquivo veio
-)
 
-escrita = (
-    leitura.writeStream
-    .option("checkpointLocation", CKPT_ANO)                                # memória: arquivos já lidos
-    .trigger(availableNow=True)                                            # lê o que é novo e para
-    .toTable(TABELA)
-)
-escrita.awaitTermination()                                                 # espera terminar antes de seguir
+def carregar_bronze(origem, checkpoint, tabela):
+    """Auto Loader: lê da landing só os arquivos que o checkpoint ainda não viu, grava na tabela e para."""
+    leitura = (
+        spark.readStream.format("cloudFiles")                              # cloudFiles = Auto Loader
+        .option("cloudFiles.format", "json")                               # os arquivos são JSON
+        .option("multiLine", "true")                                       # cada arquivo é uma lista inteira
+        .option("cloudFiles.inferColumnTypes", "true")                     # descobre os tipos (número, texto...)
+        .option("cloudFiles.schemaLocation", f"{checkpoint}/_schema")      # onde guarda o schema descoberto
+        .option("cloudFiles.partitionColumns", "extracao")                 # extracao=... do caminho vira coluna
+        .load(origem)
+        .withColumn("_ingested_at", F.current_timestamp())                 # quando a linha entrou
+        .withColumn("_source_file", F.col("_metadata.file_path"))          # de qual arquivo veio
+    )
 
-linhas_depois = spark.table(TABELA).count()
+    escrita = (
+        leitura.writeStream
+        .option("checkpointLocation", checkpoint)                          # memória: arquivos já lidos
+        .trigger(availableNow=True)                                        # lê o que é novo e para
+        .toTable(tabela)
+    )
+    escrita.awaitTermination()                                             # espera terminar antes de seguir
+
+
+linhas_antes = contar_linhas(TABELA)
+carregar_bronze(ORIGEM, CKPT_ANO, TABELA)
+linhas_depois = contar_linhas(TABELA)
 print(f"{TABELA}: {linhas_antes} -> {linhas_depois} linhas · novas nesta execução: {linhas_depois - linhas_antes}")
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ## 6 · Conferências
-# MAGIC **Bronze × landing:** para o ano rodado, a Bronze tem que ter exatamente as linhas de todos os arquivos da landing
-# MAGIC desse ano (todas as extrações). Se um arquivo entrou 2× ou não entrou, a conta não fecha e a task falha.
+# MAGIC Bronze × landing do ano: se um arquivo entrou 2× ou não entrou, a conta não fecha e a task falha.
 
 # COMMAND ----------
 
-na_landing_ano = spark.read.option("multiLine", True).json(ORIGEM).count()
-na_bronze_ano  = spark.table(TABELA).where(F.col("ano") == ANO).count()
+def conferir_bronze_landing(ano):
+    """Falha a task se as linhas do ano na Bronze não forem iguais às da landing (todas as extrações do ano)."""
+    na_landing_ano = contar_na_landing(ORIGEM)
+    na_bronze_ano  = spark.table(TABELA).where(F.col("ano") == ano).count()
 
-print(f"ano {ANO} · landing (todas as extrações): {na_landing_ano} · bronze: {na_bronze_ano}")
-assert na_bronze_ano == na_landing_ano, f"bronze ({na_bronze_ano}) não bate com a landing ({na_landing_ano})"
+    print(f"ano {ano} · landing (todas as extrações): {na_landing_ano} · bronze: {na_bronze_ano}")
+    assert na_bronze_ano == na_landing_ano, f"bronze ({na_bronze_ano}) não bate com a landing ({na_landing_ano})"
+
+
+conferir_bronze_landing(ANO)
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ## 7 · Limpeza: manter só a última foto do ano
-# MAGIC O objetivo do pipeline é entregar o dado **atual**. Guardar todas as extrações seria um backup, e com dezenas de
-# MAGIC fontes o volume cresceria sem ninguém consultar. Por isso, cada ano fica só com a foto mais recente.
-# MAGIC - **Só depois das conferências:** se algo falhou acima, a task parou e nada é apagado.
-# MAGIC - **Só do ano rodado:** os outros anos não são tocados.
-# MAGIC - **Na Bronze e na landing:** apagar só de um lado faria a conferência Bronze × landing falhar na próxima execução.
-# MAGIC - O checkpoint continua lembrando os arquivos já lidos, então apagar arquivo antigo não afeta o Auto Loader.
+# MAGIC O pipeline entrega o dado atual; guardar toda extração seria backup. Roda só depois das conferências, só no ano
+# MAGIC rodado e nos dois lados (Bronze e landing), senão a conferência da próxima execução falharia.
 
 # COMMAND ----------
 
-bronze_ano    = spark.table(TABELA).where(F.col("ano") == ANO)
-ultima_foto   = str(bronze_ano.agg(F.max("extracao")).first()[0])      # ex.: 2026-12-10
-linhas_ultima = bronze_ano.where(F.col("extracao") == ultima_foto).count()
-assert linhas_ultima > 0, f"ano {ANO}: a última foto ({ultima_foto}) está vazia, nada será apagado"
+def manter_ultima_foto(ano):
+    """Apaga da Bronze e da landing as fotos anteriores do ano e confere que sobrou só a última."""
+    bronze_ano    = spark.table(TABELA).where(F.col("ano") == ano)
+    ultima_foto   = str(bronze_ano.agg(F.max("extracao")).first()[0])      # ex.: 2026-12-10
+    linhas_ultima = bronze_ano.where(F.col("extracao") == ultima_foto).count()
+    assert linhas_ultima > 0, f"ano {ano}: a última foto ({ultima_foto}) está vazia, nada será apagado"
 
-# 1. Bronze: apaga as linhas das fotos anteriores deste ano
-spark.sql(f"DELETE FROM {TABELA} WHERE ano = {ANO} AND extracao < '{ultima_foto}'")
+    # 1. Bronze: apaga as linhas das fotos anteriores deste ano
+    spark.sql(f"DELETE FROM {TABELA} WHERE ano = {ano} AND extracao < '{ultima_foto}'")
 
-# 2. landing: apaga as pastas das fotos anteriores deste ano
-for pasta in dbutils.fs.ls(ORIGEM):
-    data_da_pasta = pasta.name.replace("extracao=", "").strip("/")     # 'extracao=2026-12-08/' -> '2026-12-08'
-    if data_da_pasta < ultima_foto:
-        dbutils.fs.rm(pasta.path, recurse=True)
-        print(f"landing: apagada a foto de {data_da_pasta}")
+    # 2. landing: apaga as pastas das fotos anteriores deste ano
+    for pasta in dbutils.fs.ls(ORIGEM):
+        data_da_pasta = pasta.name.replace("extracao=", "").strip("/")     # 'extracao=2026-12-08/' -> '2026-12-08'
+        if data_da_pasta < ultima_foto:
+            dbutils.fs.rm(pasta.path, recurse=True)
+            print(f"landing: apagada a foto de {data_da_pasta}")
 
-# 3. confere de novo: os dois lados têm que ter só a última foto
-na_bronze_final  = spark.table(TABELA).where(F.col("ano") == ANO).count()
-na_landing_final = spark.read.option("multiLine", True).json(ORIGEM).count()
-print(f"ano {ANO} · só a foto de {ultima_foto} · bronze: {na_bronze_final} · landing: {na_landing_final}")
-assert na_bronze_final == linhas_ultima,  f"bronze ({na_bronze_final}) deveria ter só a última foto ({linhas_ultima})"
-assert na_landing_final == linhas_ultima, f"landing ({na_landing_final}) deveria ter só a última foto ({linhas_ultima})"
+    # 3. confere de novo: os dois lados têm que ter só a última foto
+    na_bronze_final  = spark.table(TABELA).where(F.col("ano") == ano).count()
+    na_landing_final = contar_na_landing(ORIGEM)
+    print(f"ano {ano} · só a foto de {ultima_foto} · bronze: {na_bronze_final} · landing: {na_landing_final}")
+    assert na_bronze_final == linhas_ultima,  f"bronze ({na_bronze_final}) deveria ter só a última foto ({linhas_ultima})"
+    assert na_landing_final == linhas_ultima, f"landing ({na_landing_final}) deveria ter só a última foto ({linhas_ultima})"
+
+
+manter_ultima_foto(ANO)
 
 # COMMAND ----------
 

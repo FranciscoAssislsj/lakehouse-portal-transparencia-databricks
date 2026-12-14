@@ -13,11 +13,13 @@
 # MAGIC | **Sai** | `<catalogo>.silver.emendas` |
 # MAGIC | **Chave** | `(codigo_emenda, localidade_gasto)`: grão = **uma emenda em um local de gasto** |
 # MAGIC | **Regra** | SCD Tipo 1: a Silver do ano fica igual à última foto (atualiza, insere e apaga o que sumiu) |
+# MAGIC | **Funções** | leitura `ler_ultima_foto` · conversão `converter_para_contrato` · qualidade `aplicar_regras_dq`, `conferir_sumico` · carga `deduplicar`, `fazer_merge` · conferência `conferir_silver_bronze` |
 
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## 1 · Parâmetros
+# MAGIC ## 1 · Parâmetros e estrutura (DDL idempotente)
+# MAGIC Todo notebook garante o que usa, sem depender de outro ter rodado antes. A Silver não usa volume.
 
 # COMMAND ----------
 
@@ -36,30 +38,15 @@ CHAVE  = ["codigo_emenda", "localidade_gasto"]
 
 LIMITE_SUMICO = 5.0   # regra 4: % máximo de linhas do ano que um MERGE pode apagar
 
-# COMMAND ----------
-
-# MAGIC %md
-# MAGIC ## 1.1 · Estrutura (DDL idempotente)
-# MAGIC Por segurança, todo notebook garante a estrutura que usa, sem depender de outro ter rodado antes.
-# MAGIC A Silver só grava tabela, então não precisa de volume.
-
-# COMMAND ----------
-
-for ddl in [
-    f"CREATE CATALOG IF NOT EXISTS {CATALOGO}",
-    f"CREATE SCHEMA  IF NOT EXISTS {CATALOGO}.silver",
-]:
-    spark.sql(ddl)
+spark.sql(f"CREATE CATALOG IF NOT EXISTS {CATALOGO}")
+spark.sql(f"CREATE SCHEMA  IF NOT EXISTS {CATALOGO}.silver")
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ## 2 · Contrato da Silver (DDL)
-# MAGIC A tabela é criada **antes** e com schema explícito: quem manda nas colunas é o contrato, não o dado que chegou.
-# MAGIC - `NOT NULL` + `PRIMARY KEY` na chave (a PK é **informativa**: documenta, mas o Databricks não impede duplicata;
-# MAGIC   quem impede é a regra 1).
-# MAGIC - Valores em `DECIMAL(18,2)`: dinheiro com centavos exatos (`double` arredonda).
-# MAGIC - `delta.enableChangeDataFeed`: guarda o que mudou a cada MERGE (útil para auditoria e para o extra de CDF).
+# MAGIC Schema explícito, criado antes do dado: quem manda nas colunas é o contrato. A `PRIMARY KEY` é informativa (quem
+# MAGIC impede duplicata é a regra 1); `DECIMAL(18,2)` guarda centavos exatos; o CDF registra o que cada MERGE mudou.
 
 # COMMAND ----------
 
@@ -94,30 +81,19 @@ print(COLUNAS)
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## 3 · Ler a última foto do ano (opção B)
-# MAGIC Cada foto é **completa**: a mais recente já tem o retrato atual de todas as emendas do ano.
+# MAGIC ## 3 · Ler a última foto e converter para o contrato
+# MAGIC Cada foto é completa: a mais recente já é o retrato atual do ano. Os valores chegam como texto (`"14.588.000,00"`);
+# MAGIC `try_cast` devolve nulo quando não converte, e é assim que a regra 2 conta as falhas.
 
 # COMMAND ----------
 
-bronze_ano = spark.table(BRONZE).where(F.col("ano") == ANO)
+def ler_ultima_foto(ano):
+    """Devolve (foto, data da foto): as linhas da extração mais recente do ano na Bronze."""
+    bronze_ano = spark.table(BRONZE).where(F.col("ano") == ano)
+    ultima_extracao = bronze_ano.agg(F.max("extracao")).first()[0]
+    assert ultima_extracao is not None, f"a Bronze não tem nenhuma foto do ano {ano}"
+    return bronze_ano.where(F.col("extracao") == ultima_extracao), ultima_extracao
 
-ultima_extracao = bronze_ano.agg(F.max("extracao")).first()[0]
-assert ultima_extracao is not None, f"a Bronze não tem nenhuma foto do ano {ANO}"
-
-foto = bronze_ano.where(F.col("extracao") == ultima_extracao)
-linhas_foto = foto.count()
-
-print(f"ano {ANO} · última foto: {ultima_extracao} · {linhas_foto} linhas")
-
-# COMMAND ----------
-
-# MAGIC %md
-# MAGIC ## 4 · Converter para o contrato
-# MAGIC Os valores chegam como texto no padrão brasileiro: `"14.588.000,00"`.
-# MAGIC Para virar número: tira o ponto de milhar (`14588000,00`), troca a vírgula por ponto (`14588000.00`) e converte.
-# MAGIC `try_cast` devolve **nulo** (em vez de quebrar) quando o texto não converte: é assim que a regra 2 conta falhas.
-
-# COMMAND ----------
 
 def texto_para_decimal(coluna):
     """'14.588.000,00' -> 14588000.00 (nulo se não converter)."""
@@ -126,192 +102,185 @@ def texto_para_decimal(coluna):
     return F.expr(f"try_cast({com_ponto} AS DECIMAL(18,2))")  # 14588000.00
 
 
-convertida = foto.select(
-    F.col("codigoEmenda").alias("codigo_emenda"),
-    F.col("localidadeDoGasto").alias("localidade_gasto"),
-    F.col("ano").cast("int").alias("ano"),
-    F.col("numeroEmenda").alias("numero_emenda"),
-    F.col("tipoEmenda").alias("tipo_emenda"),
-    F.col("autor"),
-    F.col("funcao"),
-    F.col("subfuncao"),
-    texto_para_decimal("valorEmpenhado").alias("valor_empenhado"),
-    texto_para_decimal("valorLiquidado").alias("valor_liquidado"),
-    texto_para_decimal("valorPago").alias("valor_pago"),
-    texto_para_decimal("valorRestoInscrito").alias("valor_resto_inscrito"),
-    texto_para_decimal("valorRestoCancelado").alias("valor_resto_cancelado"),
-    texto_para_decimal("valorRestoPago").alias("valor_resto_pago"),
-    F.to_date(F.col("extracao")).alias("extracao"),
-    F.col("_ingested_at"),
-)
+def converter_para_contrato(foto):
+    """Renomeia para snake_case e converte os tipos (valores em texto -> DECIMAL)."""
+    return foto.select(
+        F.col("codigoEmenda").alias("codigo_emenda"),
+        F.col("localidadeDoGasto").alias("localidade_gasto"),
+        F.col("ano").cast("int").alias("ano"),
+        F.col("numeroEmenda").alias("numero_emenda"),
+        F.col("tipoEmenda").alias("tipo_emenda"),
+        F.col("autor"),
+        F.col("funcao"),
+        F.col("subfuncao"),
+        texto_para_decimal("valorEmpenhado").alias("valor_empenhado"),
+        texto_para_decimal("valorLiquidado").alias("valor_liquidado"),
+        texto_para_decimal("valorPago").alias("valor_pago"),
+        texto_para_decimal("valorRestoInscrito").alias("valor_resto_inscrito"),
+        texto_para_decimal("valorRestoCancelado").alias("valor_resto_cancelado"),
+        texto_para_decimal("valorRestoPago").alias("valor_resto_pago"),
+        F.to_date(F.col("extracao")).alias("extracao"),
+        F.col("_ingested_at"),
+    )
+
+
+foto, ultima_extracao = ler_ultima_foto(ANO)
+linhas_foto = foto.count()
+convertida  = converter_para_contrato(foto)
+print(f"ano {ANO} · última foto: {ultima_extracao} · {linhas_foto} linhas")
 
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## 5 · Regras de qualidade
+# MAGIC ## 4 · Regras de qualidade
 # MAGIC | # | Regra | Destino | Por quê |
 # MAGIC |---|---|---|---|
 # MAGIC | 1 | chave `(codigo_emenda, localidade_gasto)` única na foto | **falhar** | chave repetida = MERGE quebra ou soma em dobro |
 # MAGIC | 2 | todo valor converte para número | **falhar** | formato mudou na API = todas as somas erradas |
 # MAGIC | 3 | pago <= liquidado <= empenhado | **marcar** (`alerta_execucao`) | dado oficial; tirar esconderia dinheiro real |
-# MAGIC | 4 | o MERGE não pode apagar mais de 5% das linhas do ano | **falhar** | sumiço em massa = falha na fonte, não cancelamento |
-# MAGIC
-# MAGIC Regras 1–3 vêm do perfil da Bronze (1ª foto, 08/12): regra 1 = 0 violações · regra 2 = 0 · regra 3 = 5 em 2024 e 0 em 2025.
-# MAGIC A regra 4 é uma trava preventiva (ainda sem exclusões observadas).
+# MAGIC | 4 | o MERGE não pode apagar mais de 5% das linhas do ano | **falhar** (seção 5) | sumiço em massa = falha na fonte |
 
 # COMMAND ----------
 
-# Regra 1: chave única na foto
-chaves_distintas = convertida.select(*CHAVE).distinct().count()
-repetidas = linhas_foto - chaves_distintas
-print(f"regra 1 · chaves repetidas na foto: {repetidas}")
-assert repetidas == 0, f"regra 1: {repetidas} chaves repetidas na foto de {ultima_extracao}"
-
-# Regra 2: valores que não converteram (o texto existia, mas virou nulo)
-colunas_valor = [
+COLUNAS_VALOR = [
     "valor_empenhado", "valor_liquidado", "valor_pago",
     "valor_resto_inscrito", "valor_resto_cancelado", "valor_resto_pago",
 ]
-falhas_conversao = 0
-for coluna in colunas_valor:
-    falhas = convertida.where(F.col(coluna).isNull()).count()
-    falhas_conversao = falhas_conversao + falhas
-print(f"regra 2 · valores que não converteram: {falhas_conversao}")
-assert falhas_conversao == 0, f"regra 2: {falhas_conversao} valores não converteram para número"
 
-# Regra 3: marcar quem quebra a ordem pago <= liquidado <= empenhado
-ordem_ok = (F.col("valor_pago") <= F.col("valor_liquidado")) & (F.col("valor_liquidado") <= F.col("valor_empenhado"))
-marcada = convertida.withColumn("alerta_execucao", ~ordem_ok)
 
-alertas = marcada.where(F.col("alerta_execucao")).count()
-print(f"regra 3 · linhas marcadas com alerta_execucao: {alertas} (ficam na Silver)")
+def aplicar_regras_dq(convertida, linhas_foto):
+    """Regras 1 e 2 falham a task; a regra 3 marca a coluna alerta_execucao. Devolve o DataFrame marcado."""
+    # Regra 1: chave única na foto
+    repetidas = linhas_foto - convertida.select(*CHAVE).distinct().count()
+    print(f"regra 1 · chaves repetidas na foto: {repetidas}")
+    assert repetidas == 0, f"regra 1: {repetidas} chaves repetidas na foto"
 
-# COMMAND ----------
+    # Regra 2: valores que não converteram (o texto existia, mas virou nulo)
+    falhas_conversao = 0
+    for coluna in COLUNAS_VALOR:
+        falhas_conversao = falhas_conversao + convertida.where(F.col(coluna).isNull()).count()
+    print(f"regra 2 · valores que não converteram: {falhas_conversao}")
+    assert falhas_conversao == 0, f"regra 2: {falhas_conversao} valores não converteram para número"
 
-# MAGIC %md
-# MAGIC ## 6 · Deduplicar (proteção)
-# MAGIC A regra 1 já garante 1 linha por chave. O `row_number` fica como **cinto de segurança**: se um dia a regra for
-# MAGIC relaxada, ele mantém só a versão mais nova (`_ingested_at` maior) de cada chave.
+    # Regra 3: marcar quem quebra a ordem pago <= liquidado <= empenhado
+    ordem_ok = (F.col("valor_pago") <= F.col("valor_liquidado")) & (F.col("valor_liquidado") <= F.col("valor_empenhado"))
+    marcada = convertida.withColumn("alerta_execucao", ~ordem_ok)
+    alertas = marcada.where(F.col("alerta_execucao")).count()
+    print(f"regra 3 · linhas marcadas com alerta_execucao: {alertas} (ficam na Silver)")
+    return marcada
 
-# COMMAND ----------
 
-janela = Window.partitionBy(*CHAVE).orderBy(F.col("_ingested_at").desc())
+def deduplicar(marcada):
+    """Cinto de segurança além da regra 1: uma linha por chave, a de _ingested_at mais nova, nas colunas do contrato."""
+    janela = Window.partitionBy(*CHAVE).orderBy(F.col("_ingested_at").desc())
+    return (
+        marcada
+        .withColumn("rn", F.row_number().over(janela))
+        .where(F.col("rn") == 1)
+        .drop("rn")
+        .select(*COLUNAS)
+    )
 
-novos = (
-    marcada
-    .withColumn("rn", F.row_number().over(janela))
-    .where(F.col("rn") == 1)
-    .drop("rn")
-    .select(*COLUNAS)                         # garante a ordem e as colunas do contrato
-)
+
+novos = deduplicar(aplicar_regras_dq(convertida, linhas_foto))
 novos.createOrReplaceTempView("novos")
 
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## 7 · Regra 4 e MERGE
-# MAGIC Antes do MERGE, contamos quantas linhas do ano **sairiam** da Silver (estão nela, mas não na foto).
-# MAGIC Se passar de 5%, falha **antes** de apagar.
-# MAGIC
-# MAGIC O MERGE compara pela chave:
-# MAGIC - **chave nos dois, foto mais nova e algum campo diferente** → `UPDATE` (versão nova)
-# MAGIC - **chave só na foto** → `INSERT`
-# MAGIC - **chave só na Silver, do mesmo ano** → `DELETE` (sumiu da foto). O `t.ano = ANO` protege os outros anos.
-# MAGIC
-# MAGIC **Por que comparar os campos?** A API não informa quando a emenda mudou, e `_ingested_at` é sempre mais nova numa
-# MAGIC foto nova. Só com ela, o MERGE regravaria o ano inteiro sem nada ter mudado (foi o que houve em 09/12: 13.300 linhas).
-# MAGIC Consequência: `extracao` na Silver é a foto da **última mudança** da linha, não a última foto conferida.
+# MAGIC ## 5 · Regra 4 e MERGE
+# MAGIC Antes do MERGE, conta quantas linhas do ano **sairiam** da Silver; acima de 5%, falha antes de apagar.
+# MAGIC O MERGE **atualiza** se a foto é mais nova **e** algum campo mudou (`IS DISTINCT FROM`), **insere** chave nova e
+# MAGIC **apaga** o que sumiu, só do ano rodado. Sem comparar os campos, toda foto nova regravaria o ano inteiro
+# MAGIC (13.300 linhas em 09/12). Por isso `extracao` na Silver é a foto da **última mudança** da linha.
 
 # COMMAND ----------
 
-silver_ano = spark.table(SILVER).where(F.col("ano") == ANO)
-linhas_silver_ano = silver_ano.count()
-sairiam = silver_ano.join(novos, on=CHAVE, how="left_anti").count()    # na Silver e não na foto
+def conferir_sumico(novos, ano):
+    """Regra 4: falha se o MERGE fosse apagar mais de LIMITE_SUMICO % das linhas do ano."""
+    silver_ano = spark.table(SILVER).where(F.col("ano") == ano)
+    linhas_silver_ano = silver_ano.count()
+    sairiam = silver_ano.join(novos, on=CHAVE, how="left_anti").count()    # na Silver e não na foto
 
-if linhas_silver_ano > 0:
-    pct_sumico = sairiam / linhas_silver_ano * 100
-else:
-    pct_sumico = 0.0
-print(f"regra 4 · sairiam da Silver: {sairiam} de {linhas_silver_ano} ({pct_sumico:.2f}%)")
-assert pct_sumico <= LIMITE_SUMICO, f"regra 4: o MERGE apagaria {pct_sumico:.2f}% do ano {ANO} (limite {LIMITE_SUMICO}%)"
+    if linhas_silver_ano > 0:
+        pct_sumico = sairiam / linhas_silver_ano * 100
+    else:
+        pct_sumico = 0.0
+    print(f"regra 4 · sairiam da Silver: {sairiam} de {linhas_silver_ano} ({pct_sumico:.2f}%)")
+    assert pct_sumico <= LIMITE_SUMICO, f"regra 4: o MERGE apagaria {pct_sumico:.2f}% do ano {ano} (limite {LIMITE_SUMICO}%)"
 
-# COMMAND ----------
 
-# Monta a condição "algum campo mudou", comparando coluna por coluna
-COLUNAS_CONTROLE = ["extracao", "_ingested_at"]      # mudam em toda foto: não contam como mudança da emenda
+def condicao_algum_campo_mudou():
+    """Monta 's.col IS DISTINCT FROM t.col OR ...' para as colunas de negócio (fora chave, extracao e _ingested_at)."""
+    colunas_controle = ["extracao", "_ingested_at"]      # mudam em toda foto: não contam como mudança da emenda
+    comparacoes = []
+    for coluna in COLUNAS:
+        if coluna not in CHAVE and coluna not in colunas_controle:
+            comparacoes.append(f"s.{coluna} IS DISTINCT FROM t.{coluna}")     # como <>, mas funciona com nulo
+    return " OR ".join(comparacoes)
 
-comparacoes = []
-for coluna in COLUNAS:
-    if coluna not in CHAVE and coluna not in COLUNAS_CONTROLE:
-        comparacoes.append(f"s.{coluna} IS DISTINCT FROM t.{coluna}")     # como <>, mas funciona com nulo
 
-ALGUM_CAMPO_MUDOU = " OR ".join(comparacoes)
-print(ALGUM_CAMPO_MUDOU)
-
-# COMMAND ----------
-
-def fazer_merge():
+def fazer_merge(ano):
     """Roda o MERGE e devolve as contagens (afetadas, atualizadas, apagadas, inseridas)."""
     resultado = spark.sql(f"""
         MERGE INTO {SILVER} AS t
         USING novos AS s
           ON  t.codigo_emenda    = s.codigo_emenda
           AND t.localidade_gasto = s.localidade_gasto
-        WHEN MATCHED AND s._ingested_at > t._ingested_at AND ({ALGUM_CAMPO_MUDOU}) THEN UPDATE SET *
+        WHEN MATCHED AND s._ingested_at > t._ingested_at AND ({condicao_algum_campo_mudou()}) THEN UPDATE SET *
         WHEN NOT MATCHED THEN INSERT *
-        WHEN NOT MATCHED BY SOURCE AND t.ano = {ANO} THEN DELETE
+        WHEN NOT MATCHED BY SOURCE AND t.ano = {ano} THEN DELETE
     """)
     return resultado.first().asDict()
 
 
-# versão da Silver antes do MERGE: a seção 9 usa para mostrar só o que mudou nesta execução
+conferir_sumico(novos, ANO)
+
+# versão da Silver antes do MERGE: a seção 7 usa para mostrar só o que mudou nesta execução
 versao_antes = spark.sql(f"DESCRIBE HISTORY {SILVER} LIMIT 1").first()["version"]
 
-primeiro = fazer_merge()
+primeiro = fazer_merge(ANO)
 print(f"1º MERGE: {primeiro}")
 
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC **Idempotência:** o mesmo MERGE de novo, com a mesma foto, não tem nada a fazer: nenhuma versão é mais nova,
-# MAGIC nenhuma chave é nova e nada sumiu. Tem que afetar **0 linhas**.
+# MAGIC **Idempotência:** o mesmo MERGE de novo, com a mesma foto, não tem nada a fazer. Tem que afetar **0 linhas**.
 
 # COMMAND ----------
 
-segundo = fazer_merge()
+segundo = fazer_merge(ANO)
 print(f"2º MERGE: {segundo}")
 assert segundo["num_affected_rows"] == 0, f"o 2º MERGE deveria afetar 0 linhas, afetou {segundo['num_affected_rows']}"
 
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## 8 · Conferências
-# MAGIC **Silver × Bronze:** para o ano rodado, a Silver tem que ter as mesmas linhas e a mesma soma de `valor_pago` da
-# MAGIC última foto da Bronze.
+# MAGIC ## 6 · Conferências
+# MAGIC **Silver × Bronze:** no ano rodado, mesmas linhas e mesma soma de `valor_pago` da última foto.
 
 # COMMAND ----------
 
-silver_ano = spark.table(SILVER).where(F.col("ano") == ANO)
+def conferir_silver_bronze(ano, novos, linhas_foto):
+    """Falha a task se a Silver do ano não tiver as linhas e a soma de valor_pago da última foto da Bronze."""
+    silver_ano = spark.table(SILVER).where(F.col("ano") == ano)
+    linhas_silver = silver_ano.count()
+    pago_silver   = silver_ano.agg(F.sum("valor_pago")).first()[0]
+    pago_foto     = novos.agg(F.sum("valor_pago")).first()[0]
 
-linhas_silver = silver_ano.count()
-pago_silver   = silver_ano.agg(F.sum("valor_pago")).first()[0]
-pago_foto     = novos.agg(F.sum("valor_pago")).first()[0]
+    print(f"ano {ano} · linhas: foto {linhas_foto} x silver {linhas_silver} · valor_pago: foto {pago_foto} x silver {pago_silver}")
+    assert linhas_silver == linhas_foto, f"Silver ({linhas_silver}) não bate com a foto da Bronze ({linhas_foto})"
+    assert pago_silver == pago_foto,     f"soma de valor_pago: Silver {pago_silver} x Bronze {pago_foto}"
 
-print(f"ano {ANO} · linhas: foto {linhas_foto} x silver {linhas_silver} · valor_pago: foto {pago_foto} x silver {pago_silver}")
-assert linhas_silver == linhas_foto, f"Silver ({linhas_silver}) não bate com a foto da Bronze ({linhas_foto})"
-assert pago_silver == pago_foto,     f"soma de valor_pago: Silver {pago_silver} x Bronze {pago_foto}"
+
+conferir_silver_bronze(ANO, novos, linhas_foto)
 
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## 9 · O que mudou nesta execução
-# MAGIC O Change Data Feed guarda cada linha que o MERGE inseriu, atualizou ou apagou. Aqui aparecem só as mudanças feitas
-# MAGIC **depois** da versão que a Silver tinha antes do MERGE. Uma emenda atualizada ocupa duas linhas:
-# MAGIC - `update_preimage`: como ela **era**
-# MAGIC - `update_postimage`: como ela **ficou**
-# MAGIC
-# MAGIC Se nada mudou no Portal, as duas tabelas abaixo saem vazias. Na primeira carga só há inserções, então a segunda também
-# MAGIC sai vazia.
+# MAGIC ## 7 · O que mudou nesta execução
+# MAGIC O Change Data Feed mostra o que o MERGE inseriu, atualizou ou apagou depois da versão anterior. Uma atualização
+# MAGIC ocupa duas linhas: `update_preimage` (como era) e `update_postimage` (como ficou). Sem novidade no Portal, sai vazio.
 
 # COMMAND ----------
 
