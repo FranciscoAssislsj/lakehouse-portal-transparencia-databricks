@@ -191,8 +191,9 @@ As duas têm as mesmas medidas:
 - **A extração de um ano é sempre completa.** A API não filtra por data de alteração, então não dá para pedir só as
   emendas que mudaram. Em escala maior, o caminho seria o arquivo completo do Portal (um download no lugar de ~1.300
   chamadas) ou uma fonte com data de atualização.
-- **A data do arquivo é um indício, não uma garantia.** Nos testes, arquivo e API ficaram parados juntos, mas ainda não
-  foi observada uma publicação nova. A extração obrigatória a cada 7 dias limita esse risco.
+- **A data do arquivo é um indício, não uma garantia.** Até 10/12, arquivo e API ficaram parados juntos; em 14/12, o
+  arquivo de 11/12 veio acompanhado de mudanças reais na API (2.108 linhas atualizadas na Silver). Foi uma observação só;
+  a extração obrigatória a cada 7 dias limita o risco.
 - **Não há histórico de extrações.** Só dá para responder quanto foi pago até agora, não quanto estava pago em uma data
   passada. O Change Data Feed mostra as mudanças recentes, mas não substitui um histórico.
 - **A estabilidade da chave tem pouca evidência.** Entre as fotos comparadas, nenhuma emenda mudou de local, mas também

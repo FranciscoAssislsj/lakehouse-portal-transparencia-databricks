@@ -26,16 +26,16 @@ Muitas vezes o pagamento só sai nos anos seguintes, como **restos a pagar**, po
 | Ano da emenda | Empenhado | Pago até agora | % pago no total | % pago no próprio ano |
 |---|---|---|---|---|
 | 2024 | R$ 44,8 bi | R$ 40,5 bi | **90,3%** | 70,1% |
-| 2025 | R$ 47,1 bi | R$ 38,3 bi | **81,4%** | 67,0% |
-| 2026 (parcial) | R$ 42,2 bi | R$ 29,6 bi | **70,2%** | 70,2% |
+| 2025 | R$ 47,1 bi | R$ 38,4 bi | **81,5%** | 67,0% |
+| 2026 (parcial) | R$ 43,5 bi | R$ 30,7 bi | **70,6%** | 70,6% |
 
 - **A queda entre os anos não prova que se paga menos:** 2024 teve mais tempo para quitar os restos. No próprio ano, os três
   pagam proporções parecidas.
-- **A diferença está entre as áreas.** Em 2024: Saúde 97,9% pago no total, Educação 81,2%, Urbanismo 68,2%, Desporto e
-  lazer 63,5%. "Encargos especiais" (100%) são quase só transferências especiais, repassadas direto a estados e municípios.
+- **A diferença está entre as áreas.** Em 2024: Saúde 97,9% pago no total, Educação 81,3%, Urbanismo 68,8%, Desporto e
+  lazer 64,2%. "Encargos especiais" (100%) são quase só transferências especiais, repassadas direto a estados e municípios.
 - **O tipo da emenda pesa:** em 2024, as transferências especiais foram 100% pagas no próprio ano, contra 49,2% das de bancada.
 
-Dados extraídos em 09 e 10/12/2026. Fonte: endpoint `/api-de-dados/emendas`, anos 2024 a 2026 (19.328 linhas).
+Dados extraídos em 14/12/2026. Fonte: endpoint `/api-de-dados/emendas`, anos 2024 a 2026 (19.464 linhas).
 
 ---
 
@@ -63,13 +63,13 @@ Sempre que possível, a decisão saiu do dado real ou de um teste, e não de uma
 ## 3. Evidências
 
 **Cada camada é conferida com a anterior, e a task falha se não bater** (`assert` em Python, `assert_true` na Gold).
-Resultado da última carga de cada ano:
+Resultado da carga de 14/12/2026:
 
 | Ano | API = landing = Bronze = Silver | Pago total: Silver = Gold | 2º `MERGE` |
 |---|---|---|---|
-| 2024 | 6.990 linhas | R$ 40.460.565.466,58 | 0 linhas |
-| 2025 | 6.310 linhas | R$ 38.305.588.185,30 | 0 linhas |
-| 2026 | 6.028 linhas | R$ 29.626.174.941,90 | 0 linhas |
+| 2024 | 6.990 linhas | R$ 40.486.586.470,00 | 0 linhas |
+| 2025 | 6.310 linhas | R$ 38.354.549.080,17 | 0 linhas |
+| 2026 | 6.164 linhas | R$ 30.747.457.057,49 | 0 linhas |
 
 **Regras de qualidade**, tiradas do perfil da Bronze, cada uma com destino decidido:
 
@@ -77,11 +77,22 @@ Resultado da última carga de cada ano:
 |---|---|---|---|
 | 1 | Chave `(codigo_emenda, localidade_gasto)` única na foto | 0 | **Falhar** a task |
 | 2 | Todo valor em texto (`"14.588.000,00"`) converte para número | 0 | **Falhar** a task |
-| 3 | pago ≤ liquidado ≤ empenhado | 2024: 5 · 2025: 0 · 2026: 1 | **Marcar** em `alerta_execucao` |
-| 4 | O `MERGE` não pode apagar mais de 5% das linhas do ano | 0 | **Falhar** antes de apagar |
+| 3 | pago ≤ liquidado ≤ empenhado | 2024: 5 · 2025: 0 · 2026: 3 | **Marcar** em `alerta_execucao` |
+| 4 | O `MERGE` não pode apagar mais de 5% das linhas do ano | 2026: 25 de 6.028 (0,4%) | **Falhar** antes de apagar |
 
 **Idempotência:** uma 2ª execução da Bronze ingere 0 linhas (Auto Loader com checkpoint por ano), e o 2º `MERGE` afeta 0.
 Com `extrair = auto` e nada novo no Portal, o job inteiro roda sem nenhuma chamada à API.
+
+**Atualização real observada (14/12/2026):** o Portal publicou em 11/12, o `auto` extraiu os 3 anos, e o 1º `MERGE`
+mudou só o que a fonte mudou:
+
+| Ano | Atualizadas | Inseridas | Apagadas |
+|---|---|---|---|
+| 2024 | 100 de 6.990 | 0 | 0 |
+| 2025 | 265 de 6.310 | 0 | 0 |
+| 2026 | 1.743 de 6.028 | 161 | 25 |
+
+Emendas de 2024 ainda mudam (restos a pagar), o que confirma a decisão de manter todos os anos atualizados.
 
 **Job com as 7 tasks verdes** (10/12/2026):
 
@@ -160,8 +171,8 @@ está em [docs/execucao.md](docs/execucao.md).
 
 - **A extração de um ano é sempre completa:** a API não filtra por data de alteração. Em escala maior, o caminho é o arquivo
   completo do Portal (um download no lugar de ~1.300 chamadas).
-- **A data do arquivo é um indício, não uma garantia:** ainda não foi vista uma publicação nova; a extração obrigatória a cada
-  7 dias limita o risco.
+- **A data do arquivo é um indício, não uma garantia:** em 14/12 arquivo e API mudaram juntos, mas isso foi visto uma vez só;
+  a extração obrigatória a cada 7 dias limita o risco.
 - **Sem histórico de extrações:** responde quanto foi pago até agora, não quanto estava pago numa data passada.
 - **Anos não são diretamente comparáveis** no % pago total: os mais antigos tiveram mais tempo para pagar.
 - **`prod` está configurado, mas não implantado:** precisa do secret no catálogo `emendas`.
